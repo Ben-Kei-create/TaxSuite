@@ -491,6 +491,82 @@ struct AnalyticsView: View {
     }
 }
 
+struct MonthYearPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let calendar: Calendar
+    let onPick: (Date) -> Void
+
+    @State private var selectedYear: Int
+    @State private var selectedMonth: Int
+
+    private var currentYear: Int {
+        calendar.component(.year, from: Date())
+    }
+
+    private var currentMonth: Int {
+        calendar.component(.month, from: Date())
+    }
+
+    private var years: [Int] {
+        Array((currentYear - 10)...currentYear)
+    }
+
+    private var months: [Int] {
+        selectedYear == currentYear ? Array(1...currentMonth) : Array(1...12)
+    }
+
+    init(initialMonth: Date, calendar: Calendar, onPick: @escaping (Date) -> Void) {
+        self.calendar = calendar
+        self.onPick = onPick
+        _selectedYear = State(initialValue: calendar.component(.year, from: initialMonth))
+        _selectedMonth = State(initialValue: calendar.component(.month, from: initialMonth))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("年", selection: $selectedYear) {
+                        ForEach(years, id: \.self) { year in
+                            Text("\(year)年").tag(year)
+                        }
+                    }
+
+                    Picker("月", selection: $selectedMonth) {
+                        ForEach(months, id: \.self) { month in
+                            Text("\(month)月").tag(month)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("月を選択")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("キャンセル") { dismiss() }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("表示") {
+                        var components = DateComponents()
+                        components.year = selectedYear
+                        components.month = selectedMonth
+                        components.day = 1
+                        onPick(calendar.date(from: components) ?? Date())
+                        dismiss()
+                    }
+                    .fontWeight(.bold)
+                }
+            }
+            .onChange(of: selectedYear) { _, _ in
+                if !months.contains(selectedMonth) {
+                    selectedMonth = months.last ?? currentMonth
+                }
+            }
+        }
+    }
+}
+
 // 分析画面から日付（日別・週別）を選ぶための簡易シート。
 // 本日を上限とし、未来は選べないようにする。
 struct AnalyticsDatePickerSheet: View {

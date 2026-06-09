@@ -1,7 +1,6 @@
 import SwiftUI
 import SwiftData
 import Charts
-import StoreKit
 
 extension View {
     func taxSuiteAmountStyle(size: CGFloat, weight: Font.Weight = .semibold, tracking: CGFloat = 0) -> some View {
@@ -42,7 +41,6 @@ struct TaxSuiteBannerHeader: View {
 }
 
 struct TaxSuiteScreenSurface<Content: View>: View {
-    @AppStorage("isTaxSuiteProEnabled") private var isTaxSuiteProEnabled = false
     let content: () -> Content
 
     init(@ViewBuilder content: @escaping () -> Content) {
@@ -51,13 +49,10 @@ struct TaxSuiteScreenSurface<Content: View>: View {
 
     var body: some View {
         ZStack {
-            Color(UIColor.systemGroupedBackground).ignoresSafeArea()
+            Color(white: 0.97).ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                if !isTaxSuiteProEnabled {
-                    TaxSuiteBannerHeader()
-                        .padding(.bottom, 8)
-                }
+            VStack(spacing: 8) {
+                TaxSuiteBannerHeader()
                 content()
             }
         }
@@ -113,16 +108,6 @@ struct DashboardView: View {
     @State private var draftTitle: String = ""
     @State private var draftAmount: String = ""
 
-    // 本日の経費の一括削除モード用ステート。iPhone の写真アプリ風の選択モードを実現する。
-    @State private var isSelectionMode = false
-    @State private var selectedExpenseIDs: Set<PersistentIdentifier> = []
-    // 現在スワイプで削除ボタンが露出している行。複数行が同時に開かないよう 1 行だけに制限する。
-    @State private var swipeRevealedExpenseID: PersistentIdentifier? = nil
-    @State private var showingBulkDeleteConfirm = false
-    @State private var saveError: String?
-    @State private var scrollToTopTrigger = false
-    @State private var showingBulkEdit = false
-
     var currentMonthRevenue: Double {
         let calendar = Calendar.current
         let now = Date()
@@ -139,38 +124,31 @@ struct DashboardView: View {
     var takeHome: Double { TaxCalculator.calculateTakeHome(revenue: currentMonthRevenue, expenses: currentMonthExpense, taxRate: taxRate) }
 
     var quickExpenseTemplates: [QuickExpenseTemplate] {
-        // ショートカットの並びが経費追加のたびに入れ替わらないよう、
-        // 「タイトルごとの使用回数」と「タイトル名の昇順」で安定的にソートする。
-        // 新規追加は使用回数が 1 段階ずつ増えるだけなので、並び順の変化が緩やか。
-        let grouped = Dictionary(grouping: allExpenses) { expense -> String in
-            expense.title
+        // タイトル単位で重複を除去 → 各タイトルの「最新」エントリを代表として使う
+        var seenTitles = Set<String>()
+        var dedupedExpenses: [ExpenseItem] = []
+
+        for expense in allExpenses.sorted(by: { $0.timestamp > $1.timestamp }) {
+            let baseTitle = expense.title
                 .replacingOccurrences(of: " (自動)", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-        }
-        .filter { !$0.key.isEmpty }
-
-        let sortedGroups = grouped.sorted { lhs, rhs in
-            if lhs.value.count != rhs.value.count {
-                return lhs.value.count > rhs.value.count
-            }
-            return lhs.key < rhs.key
+            guard !baseTitle.isEmpty else { continue }
+            let normalizedKey = baseTitle.lowercased()
+            guard seenTitles.insert(normalizedKey).inserted else { continue }
+            dedupedExpenses.append(expense)
         }
 
-        var templates = sortedGroups.compactMap { (_, items) -> QuickExpenseTemplate? in
-            // 代表アイテムはそのタイトルの最新のものを使う（金額・カテゴリなどの最新値を反映するため）
-            guard let representative = items.max(by: { $0.timestamp < $1.timestamp }) else { return nil }
-            let baseTitle = representative.title
+        var templates = dedupedExpenses.map { expense in
+            let baseTitle = expense.title
                 .replacingOccurrences(of: " (自動)", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !baseTitle.isEmpty else { return nil }
             return QuickExpenseTemplate(
                 id: "history-\(baseTitle)",
                 title: baseTitle,
-                amount: representative.amount,
-                category: representative.category,
-                project: representative.project,
-                note: representative.note
+                amount: expense.amount,
+                category: expense.category,
+                project: expense.project,
+                note: expense.note
             )
         }
 
@@ -226,40 +204,18 @@ struct DashboardView: View {
         NavigationStack {
             TaxSuiteScreenSurface {
                 ZStack(alignment: .bottom) {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            VStack(spacing: 26) {
-                                Color.clear.frame(height: 0).id("dashTop")
-                                mainMetricCard
-                                quickAddSection
-                                todayExpensesSection
-                                Spacer().frame(height: 104)
-                            }
-                            .padding(.top, 6)
-                            .padding(.bottom, 20)
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 26) {
+                            mainMetricCard
+                            quickAddSection
+                            todayExpensesSection
+                            Spacer().frame(height: 104)
                         }
-                        .scrollIndicators(.automatic)
-                        .simultaneousGesture(
-                            TapGesture().onEnded {
-                                if swipeRevealedExpenseID != nil {
-                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                                        swipeRevealedExpenseID = nil
-                                    }
-                                }
-                            }
-                        )
-                        .onChange(of: scrollToTopTrigger) { _, _ in
-                            withAnimation(.easeOut(duration: 0.35)) {
-                                proxy.scrollTo("dashTop", anchor: .top)
-                            }
-                        }
+                        .padding(.top, 6)
+                        .padding(.bottom, 20)
                     }
 
-                    if isSelectionMode {
-                        selectionActionBar
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                            .zIndex(3)
-                    } else if showingShortcutBar {
+                    if showingShortcutBar {
                         shortcutBarOverlay
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                             .zIndex(2)
@@ -270,45 +226,24 @@ struct DashboardView: View {
                     }
                 }
                 .animation(.spring(response: 0.34, dampingFraction: 0.84), value: showingShortcutBar)
-                .animation(.spring(response: 0.34, dampingFraction: 0.84), value: isSelectionMode)
             }
-            .navigationTitle(isSelectionMode ? selectionNavTitle : "ダッシュボード")
+            .navigationTitle("ダッシュボード")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if isSelectionMode {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("キャンセル") {
-                            exitSelectionMode()
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(allTodaySelected ? "選択解除" : "すべて選択") {
-                            toggleSelectAllToday()
-                        }
-                    }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Text("TaxSuite v1.0")
+                        .font(.caption2)
+                        .fontWeight(.medium)
+                        .foregroundColor(.secondary)
                 }
             }
-            // タブバー（ホーム/カレンダー/分析/設定）は + ボタン押下時でも常に表示しておく。
-            // ショートカットバーはタブバーの上に重ねる形で出現させる。
+            .toolbar(showingShortcutBar ? .hidden : .visible, for: .tabBar)
             .animation(.spring(response: 0.3, dampingFraction: 0.86), value: showingShortcutBar)
             .sheet(isPresented: $showingExpenseSheet) { ExpenseEditView(expense: nil, initialTitle: draftTitle, initialAmount: draftAmount) }
             .sheet(isPresented: $showingIncomeSheet) { IncomeEditView() }
             .sheet(item: $editingExpense) { expense in ExpenseEditView(expense: expense) }
             .sheet(isPresented: $showingReceiptImporter) { ReceiptImportView() }
             .sheet(isPresented: $showingProModal) { ProUpgradeView() }
-            .sheet(isPresented: $showingBulkEdit) {
-                BulkExpenseEditView(expenses: selectedExpenses)
-            }
-            .confirmationDialog(
-                "選択した\(selectedExpenseIDs.count)件の経費を削除しますか？",
-                isPresented: $showingBulkDeleteConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("削除", role: .destructive) {
-                    deleteSelectedExpenses()
-                }
-                Button("キャンセル", role: .cancel) {}
-            }
             .task {
                 syncWidgetSnapshot()
                 refreshShortcutSlots()
@@ -316,128 +251,7 @@ struct DashboardView: View {
             .onChange(of: widgetSnapshotFingerprint) { _, _ in
                 syncWidgetSnapshot()
             }
-            .alert("保存エラー", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
-                Button("OK") { saveError = nil }
-            } message: {
-                Text(saveError ?? "")
-            }
         }
-    }
-
-    // 選択モード時のナビゲーションタイトル
-    private var selectionNavTitle: String {
-        let count = selectedExpenseIDs.count
-        return count == 0 ? "項目を選択" : "\(count)件選択中"
-    }
-
-    private var allTodaySelected: Bool {
-        !todayExpenses.isEmpty && selectedExpenseIDs.count == todayExpenses.count
-    }
-
-    private func toggleSelectAllToday() {
-        if allTodaySelected {
-            selectedExpenseIDs.removeAll()
-        } else {
-            selectedExpenseIDs = Set(todayExpenses.map { $0.persistentModelID })
-        }
-    }
-
-    private func enterSelectionMode(initiallySelecting expense: ExpenseItem? = nil) {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-            swipeRevealedExpenseID = nil
-            isSelectionMode = true
-            if let expense {
-                selectedExpenseIDs = [expense.persistentModelID]
-            } else {
-                selectedExpenseIDs = []
-            }
-        }
-        let generator = UIImpactFeedbackGenerator(style: .medium)
-        generator.impactOccurred()
-    }
-
-    private func exitSelectionMode() {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-            isSelectionMode = false
-            selectedExpenseIDs.removeAll()
-        }
-    }
-
-    private func toggleSelection(for expense: ExpenseItem) {
-        let id = expense.persistentModelID
-        if selectedExpenseIDs.contains(id) {
-            selectedExpenseIDs.remove(id)
-        } else {
-            selectedExpenseIDs.insert(id)
-        }
-    }
-
-    private func deleteExpense(_ expense: ExpenseItem) {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            modelContext.delete(expense)
-            do { try modelContext.save() } catch { saveError = error.localizedDescription }
-            swipeRevealedExpenseID = nil
-        }
-        let generator = UINotificationFeedbackGenerator()
-        generator.notificationOccurred(.success)
-    }
-
-    private func deleteSelectedExpenses() {
-        let idsToDelete = selectedExpenseIDs
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            for expense in todayExpenses where idsToDelete.contains(expense.persistentModelID) {
-                modelContext.delete(expense)
-            }
-            do { try modelContext.save() } catch { saveError = error.localizedDescription }
-            exitSelectionMode()
-        }
-        let generator = UINotificationFeedbackGenerator()
-        generator.notificationOccurred(.success)
-    }
-
-    // 選択モード時にボトムへ表示するアクションバー
-    private var selectionActionBar: some View {
-        HStack(spacing: 10) {
-            if isTaxSuiteProEnabled {
-                Button {
-                    showingBulkEdit = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "pencil")
-                        Text(selectedExpenseIDs.isEmpty ? "編集" : "\(selectedExpenseIDs.count)件を編集")
-                            .fontWeight(.semibold)
-                    }
-                    .foregroundColor(.primary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(Color.primary.opacity(0.1))
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(selectedExpenseIDs.isEmpty)
-            }
-
-            Button(action: { showingBulkDeleteConfirm = true }) {
-                HStack(spacing: 6) {
-                    Image(systemName: "trash.fill")
-                    Text(selectedExpenseIDs.isEmpty ? "削除" : "\(selectedExpenseIDs.count)件を削除")
-                        .fontWeight(.semibold)
-                }
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 14)
-                .background(selectedExpenseIDs.isEmpty ? Color.red.opacity(0.4) : Color.red)
-                .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(selectedExpenseIDs.isEmpty)
-        }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 18)
-    }
-
-    private var selectedExpenses: [ExpenseItem] {
-        todayExpenses.filter { selectedExpenseIDs.contains($0.persistentModelID) }
     }
 
     private func openIncomeSheet() {
@@ -492,11 +306,11 @@ struct DashboardView: View {
             Button(action: openReceiptImporter) {
                 Image(systemName: "camera.fill")
                     .font(.system(size: 22, weight: .bold))
-                    .foregroundColor(Color(UIColor.systemBackground))
+                    .foregroundColor(.white)
                     .frame(width: 56, height: 56)
-                    .background(Color.primary)
+                    .background(Color.black)
                     .clipShape(Circle())
-                    .shadow(color: Color.primary.opacity(0.22), radius: 6, x: 0, y: 4)
+                    .shadow(color: .black.opacity(0.22), radius: 6, x: 0, y: 4)
             }
 
             Spacer()
@@ -504,11 +318,11 @@ struct DashboardView: View {
             Button(action: toggleShortcutBar) {
                 Image(systemName: "plus")
                     .font(.system(size: 24, weight: .bold))
-                    .foregroundColor(Color(UIColor.systemBackground))
+                    .foregroundColor(.white)
                     .frame(width: 56, height: 56)
-                    .background(Color.primary)
+                    .background(Color.black)
                     .clipShape(Circle())
-                    .shadow(color: Color.primary.opacity(0.22), radius: 6, x: 0, y: 4)
+                    .shadow(color: .black.opacity(0.22), radius: 6, x: 0, y: 4)
             }
         }
         .padding(.horizontal, 20)
@@ -516,47 +330,29 @@ struct DashboardView: View {
     }
 
     private var shortcutBarOverlay: some View {
-        // タブバーは常に表示したままにするため、ショートカットバーは安全領域を尊重してタブバーの上に並べる。
         VStack(spacing: 0) {
-            // 上部に細いハンドルを置いて、タップすれば閉じられることを視覚的に示す
-            Button(action: { closeShortcutBar() }) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.18))
-                    .frame(width: 36, height: 4)
-                    .padding(.top, 6)
-                    .padding(.bottom, 4)
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("ショートカットを閉じる")
+            Spacer()
 
-            HStack(spacing: 8) {
-                ForEach(shortcutSlots) { slot in
-                    shortcutBarButton(for: slot)
+            VStack(spacing: 0) {
+                Divider()
+                    .opacity(0.08)
+
+                HStack(spacing: 8) {
+                    ForEach(shortcutSlots) { slot in
+                        shortcutBarButton(for: slot)
+                    }
+
+                    manualEntryButton
                 }
-
-                manualEntryButton
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+                .padding(.bottom, 10)
+                .frame(maxWidth: .infinity)
+                .background(.ultraThinMaterial)
+                .background(Color(white: 0.98).opacity(0.96))
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity)
         }
-        .background(
-            // タブバーとの境界が分かるように薄い影とブラーを背景に重ねる
-            ZStack {
-                Color(UIColor.secondarySystemBackground)
-                VStack {
-                    Divider().opacity(0.12)
-                    Spacer()
-                }
-            }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: .black.opacity(0.08), radius: 10, x: 0, y: -2)
-        .padding(.horizontal, 8)
-        .padding(.bottom, 6)
+        .ignoresSafeArea(edges: .bottom)
     }
 
     private func shortcutBarButton(for slot: WidgetButtonSlot) -> some View {
@@ -569,11 +365,11 @@ struct DashboardView: View {
             VStack(spacing: 6) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
+                        .fill(Color.black.opacity(0.06))
                         .frame(width: 42, height: 42)
                     Image(systemName: shortcutSymbol(for: slot))
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.primary)
+                        .foregroundColor(.black)
                 }
 
                 Text(slot.title.isEmpty ? "未設定" : slot.title)
@@ -597,25 +393,23 @@ struct DashboardView: View {
             Button(action: openIncomeSheet) {
                 Label("売上を入力", systemImage: "arrow.down.circle.fill")
             }
-            if isTaxSuiteProEnabled {
-                Button(action: openReceiptImporter) {
-                    Label("写真で追加", systemImage: "photo.on.rectangle")
-                }
+            Button(action: openReceiptImporter) {
+                Label("領収書から追加", systemImage: "camera.fill")
             }
         } label: {
             VStack(spacing: 6) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.primary)
+                        .fill(Color.black)
                         .frame(width: 42, height: 42)
                     Image(systemName: "plus")
                         .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(Color(UIColor.systemBackground))
+                        .foregroundColor(.white)
                 }
 
                 Text("手入力")
                     .font(.caption2.weight(.semibold))
-                    .foregroundColor(.primary)
+                    .foregroundColor(.black)
                     .lineLimit(1)
             }
             .frame(width: 56)
@@ -639,7 +433,7 @@ struct DashboardView: View {
                     note: slot.note
                 )
             )
-            do { try modelContext.save() } catch { saveError = error.localizedDescription }
+            try? modelContext.save()
             showingShortcutBar = false
         }
 
@@ -677,7 +471,7 @@ struct DashboardView: View {
                     Text("今月の推定手取り").font(.subheadline).foregroundColor(.gray)
                     Text("¥\(Int(takeHome).formatted())")
                         .taxSuiteHeroAmountStyle()
-                        .foregroundColor(.primary)
+                        .foregroundColor(.black)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 20)
@@ -706,7 +500,7 @@ struct DashboardView: View {
             }
             .padding(.bottom, 20)
         }
-        .background(Color(UIColor.secondarySystemBackground))
+        .background(Color.white)
         .cornerRadius(24)
         .shadow(color: .black.opacity(0.04), radius: 12, x: 0, y: 6)
         .padding(.horizontal, 20)
@@ -745,21 +539,10 @@ struct DashboardView: View {
 
     private var todayExpensesSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("本日の経費")
-                    .taxSuiteSectionHeadingStyle()
-                Spacer()
-                if !todayExpenses.isEmpty && !isSelectionMode {
-                    Button("選択") {
-                        enterSelectionMode()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.blue)
-                }
-            }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 2)
-
+            Text("本日の経費")
+                .taxSuiteSectionHeadingStyle()
+                .padding(.horizontal, 24)
+                .padding(.bottom, 2)
             if todayExpenses.isEmpty {
                 Text("本日の記録はありません")
                     .font(.subheadline)
@@ -769,66 +552,55 @@ struct DashboardView: View {
             } else {
                 VStack(spacing: 8) {
                     ForEach(todayExpenses) { expense in
-                        TodayExpenseRow(
-
-                            expense: expense,
-                            isSelectionMode: isSelectionMode,
-                            isSelected: selectedExpenseIDs.contains(expense.persistentModelID),
-                            isSwipeRevealed: swipeRevealedExpenseID == expense.persistentModelID,
-                            onTap: {
-                                if isSelectionMode {
-                                    toggleSelection(for: expense)
-                                } else if swipeRevealedExpenseID != nil {
-                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                        swipeRevealedExpenseID = nil
+                        Button(action: { editingExpense = expense }) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(expense.title).font(.subheadline).bold().foregroundColor(.black)
+                                    if !expense.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Text(expense.note)
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
                                     }
-                                } else {
-                                    editingExpense = expense
-                                }
-                            },
-                            onLongPress: {
-                                if !isSelectionMode {
-                                    enterSelectionMode(initiallySelecting: expense)
-                                }
-                            },
-                            onSwipeReveal: {
-                                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                                    swipeRevealedExpenseID = expense.persistentModelID
-                                }
-                            },
-                            onSwipeReset: {
-                                if swipeRevealedExpenseID == expense.persistentModelID {
-                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                                        swipeRevealedExpenseID = nil
+                                    HStack(spacing: 6) {
+                                        Text(expense.project)
+                                            .font(.caption2)
+                                            .foregroundColor(.gray)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(Color.gray.opacity(0.1))
+                                            .cornerRadius(6)
+                                        if expense.businessRatio < 1.0 {
+                                            Text("\(Int(expense.businessRatio * 100))%")
+                                                .font(.caption2)
+                                                .foregroundColor(.orange)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3)
+                                                .background(Color.orange.opacity(0.1))
+                                                .cornerRadius(6)
+                                        }
                                     }
                                 }
-                            },
-                            onDelete: {
-                                deleteExpense(expense)
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 3) {
+                                    Text("¥\(Int(expense.effectiveAmount).formatted())")
+                                        .taxSuiteAmountStyle(size: 16, weight: .semibold, tracking: -0.2)
+                                        .foregroundColor(.black)
+                                    if expense.businessRatio < 1.0 {
+                                        Text("全体: ¥\(Int(expense.amount))")
+                                            .font(.caption2)
+                                            .monospacedDigit()
+                                            .foregroundColor(.gray)
+                                    }
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
                             }
-                        )
-                    }
-
-                    // トップへ戻るボタン（経費が3件以上のときだけ表示）
-                    if todayExpenses.count >= 3 {
-                        Button {
-                            scrollToTopTrigger.toggle()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("トップへ")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .foregroundColor(.secondary)
-                            .padding(.vertical, 8)
                             .padding(.horizontal, 14)
-                            .background(Color.primary.opacity(0.06))
-                            .clipShape(Capsule())
+                            .padding(.vertical, 12)
+                            .background(Color.white)
+                            .cornerRadius(15)
+                            .shadow(color: .black.opacity(0.02), radius: 3, x: 0, y: 2)
                         }
-                        .buttonStyle(.plain)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 4)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -872,16 +644,16 @@ struct QuickAddButton: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
-                .foregroundColor(.primary)
+                .foregroundColor(.black)
                 .lineLimit(1)
             Text("¥\(Int(amount))")
                 .taxSuiteAmountStyle(size: 17, weight: .bold, tracking: -0.2)
-                .foregroundColor(.primary)
+                .foregroundColor(.black)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 13)
         .padding(.vertical, 12)
-        .background(Color(UIColor.secondarySystemBackground))
+        .background(Color.white)
         .cornerRadius(16)
         .shadow(color: .black.opacity(0.035), radius: 5, x: 0, y: 3)
         .onTapGesture(perform: onTap)
@@ -893,233 +665,6 @@ struct QuickAddButton: View {
     }
 }
 
-// 本日の経費リスト 1 行分のビュー。スワイプで削除アクションを露出し、
-// 長押しで親に選択モード開始を通知する。選択モード中はチェックマークを表示する。
-struct TodayExpenseRow: View {
-    let expense: ExpenseItem
-    let isSelectionMode: Bool
-    let isSelected: Bool
-    let isSwipeRevealed: Bool
-    let onTap: () -> Void
-    let onLongPress: () -> Void
-    let onSwipeReveal: () -> Void
-    let onSwipeReset: () -> Void
-    let onDelete: () -> Void
-
-    @State private var dragOffset: CGFloat = 0
-    /// 長押しが発火する前の「押されている」状態。指が触れているあいだ true になり、
-    /// カード全体に軽い縮小と色のオーバーレイをかけて押下感を出す。
-    /// @GestureState を使うことでスクロール開始時に自動でリセットされる。
-    @GestureState private var isPressing: Bool = false
-
-    // 削除ボタン領域の幅。iOS 標準のスワイプアクションのコンパクトさに合わせる。
-    private let actionWidth: CGFloat = 74
-    // これ以上スワイプしたら「確定」として露出状態にスナップする閾値
-    private let revealThreshold: CGFloat = 36
-    // 速度を考慮したスワイプ確定の閾値（予測終点の移動量）
-    private let velocityCommitThreshold: CGFloat = 160
-
-    // スワイプ・選択モードを考慮した最終的な水平オフセット
-    private var effectiveOffset: CGFloat {
-        if isSelectionMode { return 0 }
-        let baseOffset: CGFloat = isSwipeRevealed ? -actionWidth : 0
-        let combined = baseOffset + dragOffset
-        // 右方向への過度なスワイプは抑制。左方向も actionWidth の 1.3 倍までに制限。
-        return max(min(combined, 0), -actionWidth * 1.3)
-    }
-
-    var body: some View {
-        ZStack(alignment: .trailing) {
-            // カード本体（背面）— 左にオフセットして削除ボタンを露出
-            HStack(spacing: 12) {
-                if isSelectionMode {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundColor(isSelected ? .blue : .gray.opacity(0.5))
-                        .transition(.scale.combined(with: .opacity))
-                }
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        // タイトルの右側の空きスペースに、コメントを薄文字 1 行で
-                        // プレビュー表示する（溢れたら末尾を "…" で省略）。
-                        // 「何となく雰囲気が分かる」くらいの軽い情報密度を狙い、
-                        // タイトルには layoutPriority を持たせて常に優先表示。
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(expense.title)
-                                .font(.subheadline)
-                                .bold()
-                                .foregroundColor(.primary)
-                                .lineLimit(1)
-                                .layoutPriority(1)
-                            if !expense.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Text(expense.note)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary.opacity(0.85))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .layoutPriority(0)
-                            }
-                        }
-                        HStack(spacing: 6) {
-                            // ジオフェンス由来なら「自動記録」を示すピンを先頭に。
-                            // 設定のトリガー一覧と同じ `mappin.circle.fill` を使って視覚的に揃える。
-                            if expense.locationTriggerName != nil {
-                                Image(systemName: "mappin.circle.fill")
-                                    .font(.caption2)
-                                    .foregroundColor(Color(red: 0.22, green: 0.55, blue: 0.30))
-                                    .accessibilityLabel("自動記録")
-                            }
-                            Text(expense.project)
-                                .font(.caption2)
-                                .foregroundColor(.gray)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.gray.opacity(0.1))
-                                .cornerRadius(6)
-                            if expense.businessRatio < 1.0 {
-                                Text("\(Int(expense.businessRatio * 100))%")
-                                    .font(.caption2)
-                                    .foregroundColor(.orange)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(Color.orange.opacity(0.1))
-                                    .cornerRadius(6)
-                            }
-                        }
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 3) {
-                        Text("¥\(Int(expense.effectiveAmount).formatted())")
-                            .taxSuiteAmountStyle(size: 16, weight: .semibold, tracking: -0.2)
-                            .foregroundColor(.primary)
-                        if expense.businessRatio < 1.0 {
-                            Text("全体: ¥\(Int(expense.amount))")
-                                .font(.caption2)
-                                .monospacedDigit()
-                                .foregroundColor(.gray)
-                        }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // ジオフェンス由来は薄緑背景でカレンダーのヒートマップと同じ世界観に寄せる
-            .background(expense.locationTriggerName != nil
-                        ? Color(red: 0.89, green: 0.96, blue: 0.90)
-                        : Color.white)
-            // 長押しで押し込まれている間は、わずかにカードが暗くなる。
-            // 押下感を出すために薄いブラックのオーバーレイを重ねる。
-            .overlay(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(Color.primary.opacity(isPressing ? 0.06 : 0))
-                    .allowsHitTesting(false)
-            )
-            .cornerRadius(15)
-            .shadow(color: .black.opacity(0.02), radius: 3, x: 0, y: 2)
-            // 長押し中に 0.97 まで縮む。release or 長押し完了で 1.0 に戻る。
-            .scaleEffect(isPressing ? 0.97 : 1.0)
-            .offset(x: effectiveOffset)
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: isSwipeRevealed)
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: isSelectionMode)
-            .animation(.spring(response: 0.28, dampingFraction: 0.78), value: isPressing)
-            .gesture(swipeGesture)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onTap)
-            // simultaneousGesture を使うことで ScrollView のスクロールを妨げない。
-            // @GestureState はスクロール開始でジェスチャが失敗した瞬間に自動で false へ戻る。
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.45)
-                    .updating($isPressing) { _, state, _ in state = true }
-                    .onEnded { _ in
-                        let generator = UIImpactFeedbackGenerator(style: .medium)
-                        generator.impactOccurred()
-                        onLongPress()
-                    }
-            )
-            .onChange(of: isPressing) { _, pressing in
-                if pressing {
-                    let tap = UIImpactFeedbackGenerator(style: .soft)
-                    tap.impactOccurred()
-                }
-            }
-
-            // 削除ボタン（前面）— カードのタップが優先されないよう最後に重ねる
-            // iOS 標準の `.swipeActions` と同じように、カード右端から少し浮いた
-            // 丸ボタン風に仕上げる（カレンダー側の見た目と統一）。
-            if !isSelectionMode {
-                Button(action: onDelete) {
-                    VStack(spacing: 3) {
-                        Image(systemName: "trash.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                        Text("削除")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(Color.red)
-                    )
-                    .padding(.vertical, 6)
-                    .padding(.trailing, 4)
-                }
-                .buttonStyle(.plain)
-                .frame(width: actionWidth)
-                // 露出していないときはタップされないよう無効化
-                .allowsHitTesting(isSwipeRevealed)
-                .opacity(effectiveOffset < -8 ? 1 : 0)
-            }
-        }
-    }
-
-    // 選択モード中はドラッグを無効化するため、ハンドラ内で early return する。
-    private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .local)
-            .onChanged { value in
-                guard !isSelectionMode else { return }
-                // 水平方向が主体のときだけ処理（縦スクロールとの両立）
-                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                dragOffset = value.translation.width
-            }
-            .onEnded { value in
-                guard !isSelectionMode else {
-                    dragOffset = 0
-                    return
-                }
-                let horizontal = value.translation.width
-                let predicted = value.predictedEndTranslation.width
-                guard abs(horizontal) > abs(value.translation.height) else {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                        dragOffset = 0
-                    }
-                    return
-                }
-
-                // 位置（距離）または速度（予測終点）のいずれかが左方向に十分なら露出確定
-                let shouldReveal = horizontal < -revealThreshold || predicted < -velocityCommitThreshold
-                // 右方向は、露出中のみリセットに倒す。距離でも速度でも判定。
-                let shouldReset = horizontal > revealThreshold || predicted > velocityCommitThreshold
-
-                // dragOffset のゼロ復帰と親コールバックを同じスプリングで駆動し、
-                // finger リリース時のスナップをヌルッと繋げる。
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                    dragOffset = 0
-                    if shouldReveal {
-                        onSwipeReveal()
-                    } else if shouldReset, isSwipeRevealed {
-                        onSwipeReset()
-                    } else if !isSwipeRevealed {
-                        // しきい値未満の左スワイプは元に戻す
-                        onSwipeReset()
-                    }
-                }
-            }
-    }
-}
-
 struct WalletChargeInputView: View {
     @Binding var amountText: String
 
@@ -1127,24 +672,16 @@ struct WalletChargeInputView: View {
         Binding(
             get: { amountText },
             set: { newValue in
-                let filtered = newValue.filter { $0.isNumber || $0 == "." }
+                let filtered = newValue.filter { character in
+                    character.isNumber || character == "."
+                }
+
                 let components = filtered.split(separator: ".", omittingEmptySubsequences: false)
-                var result: String
                 if components.count <= 2 {
-                    result = filtered
+                    amountText = filtered
                 } else {
-                    result = components.prefix(2).joined(separator: ".")
+                    amountText = components.prefix(2).joined(separator: ".")
                 }
-                // 整数部 8桁・小数部 2桁まで（最大 ¥99,999,999）
-                let parts = result.split(separator: ".", omittingEmptySubsequences: false)
-                let intPart = String(parts.first ?? "").prefix(8)
-                if parts.count == 2 {
-                    let decPart = String(parts[1]).prefix(2)
-                    result = "\(intPart).\(decPart)"
-                } else {
-                    result = String(intPart)
-                }
-                amountText = result
             }
         )
     }
@@ -1186,11 +723,9 @@ struct IncomeEditView: View {
                 Form {
                     Section(header: Text("案件名")) {
                         TextField("例：A社Web制作", text: $title)
-                            .listRowBackground(requiredFieldBackground(isEmpty: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
                     Section(header: Text("金額")) {
                         WalletChargeInputView(amountText: $amountText)
-                            .listRowBackground(requiredFieldBackground(isEmpty: amountText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
                     Section(header: Text("日付")) {
                         DatePicker(
@@ -1200,7 +735,7 @@ struct IncomeEditView: View {
                             displayedComponents: [.date]
                         )
                         .datePickerStyle(.compact)
-                        .tint(.primary)
+                        .tint(.black)
                         .environment(\.locale, Locale(identifier: "ja_JP"))
                     }
                     Section(header: Text("プロジェクト")) {
@@ -1245,13 +780,6 @@ struct IncomeEditView: View {
         }
     }
 
-    /// 必須項目（案件名・金額）が空のときだけ行背景をほんのり赤くする。
-    private func requiredFieldBackground(isEmpty: Bool) -> Color {
-        isEmpty
-            ? Color.red.opacity(0.08)
-            : Color(UIColor.secondarySystemGroupedBackground)
-    }
-
     private func saveIncome() {
         let amount = Double(amountText) ?? 0
         if let income {
@@ -1283,10 +811,8 @@ struct ExpenseEditView: View {
     var initialAmount: String = ""
     var initialCategory: String = ""
     var initialProject: String = ""
-    var initialNote: String = ""
     var initialDate: Date = Date()
-    /// ジオフェンス通知から開かれた場合にトリガー名を受け取り、保存時に ExpenseItem へ付与する。
-    var initialLocationTriggerName: String? = nil
+    var initialLocationTriggerName: String = ""
 
     @State private var title: String = ""
     @State private var amountText: String = ""
@@ -1299,10 +825,6 @@ struct ExpenseEditView: View {
     @State private var isApplyingSuggestion = false
     @State private var hasManualCategoryOverride = false
     @State private var hasManualProjectOverride = false
-    @State private var exportURLs: [URL] = []
-    @State private var shareItems: [Any] = []
-    @State private var showingDocumentExporter = false
-    @State private var showingShareSheet = false
 
     private var categoryOptions: [String] {
         ExpenseAutofillPredictor.categoryOptions(from: expenseHistory)
@@ -1366,43 +888,11 @@ struct ExpenseEditView: View {
         NavigationStack {
             TaxSuiteScreenSurface {
                 Form {
-                    if let thumbData = expense?.receiptThumbnailData,
-                       let uiImage = UIImage(data: thumbData) {
-                        Section(header: Text("領収書")) {
-                            Image(uiImage: uiImage)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: .infinity)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .padding(.vertical, 4)
-
-                            if let imageURL = expenseReceiptImageURL {
-                                HStack(spacing: 12) {
-                                    Button {
-                                        exportReceiptImages([imageURL])
-                                    } label: {
-                                        Label("画像をファイルへ保存", systemImage: "folder.badge.plus")
-                                    }
-
-                                    Button {
-                                        shareReceiptImages([imageURL])
-                                    } label: {
-                                        Label("共有", systemImage: "square.and.arrow.up")
-                                    }
-                                }
-                                .font(.caption.weight(.semibold))
-                            }
-                        }
-                    }
-                    // 必須項目（タイトル / 金額）が未入力のセルは、行の背景をほんのり赤く染めて
-                    // 「ここが足りない」と視覚で伝える。保存ボタン側の disabled はそのまま。
                     Section(header: Text("項目名"), footer: suggestionFooter) {
                         TextField("例：タクシー代", text: $title)
-                            .listRowBackground(requiredFieldBackground(isEmpty: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
                     Section(header: Text("金額")) {
                         WalletChargeInputView(amountText: $amountText)
-                            .listRowBackground(requiredFieldBackground(isEmpty: amountText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
                     Section(header: Text("日付")) {
                         DatePicker(
@@ -1412,7 +902,7 @@ struct ExpenseEditView: View {
                             displayedComponents: [.date]
                         )
                         .datePickerStyle(.compact)
-                        .tint(.primary)
+                        .tint(.black)
                         .environment(\.locale, Locale(identifier: "ja_JP"))
                     }
                     Section(header: Text("分類")) {
@@ -1421,14 +911,14 @@ struct ExpenseEditView: View {
                                 Text(item).tag(item)
                             }
                         }
-                        .tint(.primary)
+                        .tint(.black)
 
                         Picker("プロジェクト", selection: projectBinding) {
                             ForEach(projectOptions, id: \.self) { item in
                                 Text(item).tag(item)
                             }
                         }
-                        .tint(.primary)
+                        .tint(.black)
                     }
                     Section(header: Text("コメント")) {
                         VStack(alignment: .leading, spacing: 12) {
@@ -1442,10 +932,10 @@ struct ExpenseEditView: View {
                                             note = sample
                                         }
                                         .font(.caption.weight(.semibold))
-                                        .foregroundColor(.primary)
+                                        .foregroundColor(.black)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 8)
-                                        .background(Color.primary.opacity(0.06))
+                                        .background(Color.black.opacity(0.06))
                                         .clipShape(Capsule())
                                     }
                                 }
@@ -1465,7 +955,7 @@ struct ExpenseEditView: View {
                                     Text("経費計上額: ¥\(Int(amount * businessRatio))").foregroundColor(.gray)
                                 }
                             }
-                            Slider(value: $businessRatio, in: 0...1.0, step: 0.1).tint(.primary)
+                            Slider(value: $businessRatio, in: 0...1.0, step: 0.1).tint(.black)
                         }
                         .padding(.vertical, 8)
                     }
@@ -1493,20 +983,7 @@ struct ExpenseEditView: View {
                 guard expense == nil else { return }
                 applySuggestion(for: newTitle)
             }
-            .sheet(isPresented: $showingDocumentExporter) {
-                DocumentExportPicker(urls: exportURLs)
-            }
-            .sheet(isPresented: $showingShareSheet) {
-                ShareSheet(activityItems: shareItems, subject: "領収書画像")
-            }
         }
-    }
-
-    /// 必須項目の行背景色を返す。空なら薄赤、そうでなければフォームの既定背景。
-    private func requiredFieldBackground(isEmpty: Bool) -> Color {
-        isEmpty
-            ? Color.red.opacity(0.08)
-            : Color(UIColor.secondarySystemGroupedBackground)
     }
 
     private func configureOnAppear() {
@@ -1524,7 +1001,7 @@ struct ExpenseEditView: View {
             title = initialTitle
             amountText = initialAmount
             selectedDate = initialDate   // カレンダーなどから指定された日付を使用
-            note = initialNote
+            note = ""
             if !initialCategory.isEmpty {
                 category = initialCategory
                 hasManualCategoryOverride = true
@@ -1532,8 +1009,9 @@ struct ExpenseEditView: View {
             if !initialProject.isEmpty {
                 project = initialProject
                 hasManualProjectOverride = true
+            } else {
+                project = TaxSuiteWidgetStore.fallbackProjectName()
             }
-            project = TaxSuiteWidgetStore.fallbackProjectName()
             applySuggestion(for: initialTitle)
         }
     }
@@ -1558,7 +1036,7 @@ struct ExpenseEditView: View {
                     project: project,
                     businessRatio: businessRatio,
                     note: note,
-                    locationTriggerName: initialLocationTriggerName
+                    locationTriggerName: initialLocationTriggerName.isEmpty ? nil : initialLocationTriggerName
                 )
             )
         }
@@ -1567,25 +1045,9 @@ struct ExpenseEditView: View {
 
     private func deleteExpense() {
         guard let expense else { return }
-        let receiptImageFileName = expense.receiptImageFileName
         modelContext.delete(expense)
         try? modelContext.save()
-        ReceiptImageStore.delete(fileName: receiptImageFileName)
         dismiss()
-    }
-
-    private var expenseReceiptImageURL: URL? {
-        ReceiptImageStore.url(forFileName: expense?.receiptImageFileName)
-    }
-
-    private func exportReceiptImages(_ urls: [URL]) {
-        exportURLs = urls
-        showingDocumentExporter = true
-    }
-
-    private func shareReceiptImages(_ urls: [URL]) {
-        shareItems = urls
-        showingShareSheet = true
     }
 
     private func applySuggestion(for rawTitle: String) {
@@ -1622,7 +1084,6 @@ struct CalendarHistoryView: View {
     @State private var displayedMonth = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: Date())) ?? Date()
     @State private var editingExpense: ExpenseItem?
     @State private var showingNewExpenseSheet = false
-    @State private var showingMonthPicker = false
 
     private let weekdaySymbols = ["日", "月", "火", "水", "木", "金", "土"]
 
@@ -1632,18 +1093,7 @@ struct CalendarHistoryView: View {
         return calendar
     }
 
-    // 同一日内では「追加した順に新しいものが上」になるよう、createdAt 降順でソート。
-    // createdAt が同一（旧データ）の場合は timestamp 降順でフォールバック。
-    var dailyExpenses: [ExpenseItem] {
-        expenses
-            .filter { calendar.isDate($0.timestamp, inSameDayAs: selectedDate) }
-            .sorted { lhs, rhs in
-                if lhs.createdAt != rhs.createdAt {
-                    return lhs.createdAt > rhs.createdAt
-                }
-                return lhs.timestamp > rhs.timestamp
-            }
-    }
+    var dailyExpenses: [ExpenseItem] { expenses.filter { calendar.isDate($0.timestamp, inSameDayAs: selectedDate) } }
     var dailyTotal: Double { dailyExpenses.reduce(0) { $0 + $1.effectiveAmount } }
 
     private var monthExpenses: [ExpenseItem] {
@@ -1703,10 +1153,10 @@ struct CalendarHistoryView: View {
                     Text("経費を追加")
                         .font(.caption.weight(.semibold))
                 }
-                .foregroundColor(Color(UIColor.systemBackground))
+                .foregroundColor(.white)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Color.primary)
+                .background(Color.black)
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -1729,59 +1179,21 @@ struct CalendarHistoryView: View {
                                     Button(action: { editingExpense = expense }) {
                                         HStack {
                                             VStack(alignment: .leading, spacing: 3) {
-                                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                                    // ジオフェンス由来なら設定と同じピンで「自動記録」を示す
-                                                    if expense.locationTriggerName != nil {
-                                                        Image(systemName: "mappin.circle.fill")
-                                                            .font(.caption2)
-                                                            .foregroundColor(Color(red: 0.22, green: 0.55, blue: 0.30))
-                                                            .accessibilityLabel("自動記録")
-                                                    }
-                                                    Text(expense.title)
-                                                        .font(.subheadline.weight(.semibold))
-                                                        .foregroundColor(.primary)
-                                                        .lineLimit(1)
-                                                        .layoutPriority(1)
-                                                    // タイトル右の空きスペースをコメントで埋める（1 行・末尾 "…" 省略）
-                                                    if !expense.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                                        Text(expense.note)
-                                                            .font(.caption2)
-                                                            .foregroundColor(.secondary.opacity(0.85))
-                                                            .lineLimit(1)
-                                                            .truncationMode(.tail)
-                                                            .layoutPriority(0)
-                                                    }
-                                                }
+                                                Text(expense.title).font(.subheadline.weight(.semibold)).foregroundColor(.black)
                                                 Text(expense.project).font(.caption2).foregroundColor(.gray)
+                                                if !expense.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                                    Text(expense.note).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                                                }
                                             }
                                             Spacer()
                                             Text("¥\(Int(expense.effectiveAmount).formatted())")
                                                 .taxSuiteAmountStyle(size: 15, weight: .semibold, tracking: -0.2)
-                                                .foregroundColor(.primary)
+                                                .foregroundColor(.black)
                                         }
                                         .padding(.vertical, 2)
                                     }
-                                    // ジオフェンス由来はリスト行全体を薄緑にしてヒートマップと揃える
-                                    .listRowBackground(
-                                        expense.locationTriggerName != nil
-                                            ? Color(red: 0.89, green: 0.96, blue: 0.90)
-                                            : Color(UIColor.secondarySystemGroupedBackground)
-                                    )
-                                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                        Button { editingExpense = expense } label: {
-                                            Label("編集", systemImage: "pencil")
-                                        }
-                                        .tint(.blue)
-                                    }
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                        Button(role: .destructive) {
-                                            deleteDailyExpense(expense)
-                                        } label: {
-                                            Label("削除", systemImage: "trash.fill")
-                                        }
-                                        .tint(.red)
-                                    }
                                 }
+                                .onDelete(perform: deleteDailyExpenses)
                             }
                         }
                     }
@@ -1801,18 +1213,6 @@ struct CalendarHistoryView: View {
             .sheet(isPresented: $showingNewExpenseSheet) {
                 ExpenseEditView(expense: nil, initialDate: selectedDate)
             }
-            // 年月選択ピッカー
-            .sheet(isPresented: $showingMonthPicker) {
-                MonthYearPickerSheet(
-                    initialMonth: displayedMonth,
-                    calendar: calendar
-                ) { picked in
-                    let newMonth = startOfMonth(for: picked)
-                    displayedMonth = newMonth
-                    selectedDate = preferredSelectionDate(in: newMonth)
-                }
-                .presentationDetents([.medium])
-            }
         }
     }
 
@@ -1822,43 +1222,32 @@ struct CalendarHistoryView: View {
                 Button(action: { shiftMonth(by: -1) }) {
                     Image(systemName: "chevron.left")
                         .font(.subheadline.weight(.bold))
-                        .foregroundColor(.primary)
+                        .foregroundColor(.black)
                         .frame(width: 32, height: 32)
-                        .background(Color.primary.opacity(0.05))
+                        .background(Color.black.opacity(0.05))
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
 
                 Spacer()
 
-                // タイトルをタップすると年月ピッカーを表示し、任意の年月へ直接ジャンプできる
-                Button(action: { showingMonthPicker = true }) {
-                    VStack(spacing: 3) {
-                        HStack(spacing: 4) {
-                            Text(displayedMonthTitle)
-                                .font(.headline)
-                                .foregroundColor(.primary)
-                            Image(systemName: "chevron.down")
-                                .font(.caption2.weight(.bold))
-                                .foregroundColor(.primary.opacity(0.6))
-                        }
-                        Text("黄=0円 / 緑=支出あり")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
+                VStack(spacing: 3) {
+                    Text(displayedMonthTitle)
+                        .font(.headline)
+                        .foregroundColor(.black)
+                    Text("黄=0円 / 緑=支出あり")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("年月を選択")
-                .accessibilityHint("タップして年月を直接指定します")
 
                 Spacer()
 
                 Button(action: { shiftMonth(by: 1) }) {
                     Image(systemName: "chevron.right")
                         .font(.subheadline.weight(.bold))
-                        .foregroundColor(.primary)
+                        .foregroundColor(.black)
                         .frame(width: 32, height: 32)
-                        .background(Color.primary.opacity(0.05))
+                        .background(Color.black.opacity(0.05))
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -1904,7 +1293,7 @@ struct CalendarHistoryView: View {
             }
         }
         .padding(16)
-        .background(Color(UIColor.secondarySystemBackground))
+        .background(Color.white)
         .cornerRadius(20)
         .padding(.horizontal, 20)
     }
@@ -1921,7 +1310,7 @@ struct CalendarHistoryView: View {
 
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(
-                    isSelected ? Color.primary : (isToday ? Color.primary.opacity(0.22) : Color.clear),
+                    isSelected ? Color.black : (isToday ? Color.black.opacity(0.22) : Color.clear),
                     lineWidth: isSelected ? 1.8 : 1
                 )
 
@@ -2022,88 +1411,6 @@ struct CalendarHistoryView: View {
         }
         try? modelContext.save()
     }
-
-    private func deleteDailyExpense(_ expense: ExpenseItem) {
-        modelContext.delete(expense)
-        try? modelContext.save()
-    }
-}
-
-// 年月を直接選べるピッカー。カレンダー画面と分析画面の両方から利用する。
-struct MonthYearPickerSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    let initialMonth: Date
-    let calendar: Calendar
-    let onPick: (Date) -> Void
-
-    // 選択肢は「今年の +1 年」から「2015年」までを降順で表示。
-    // 経費アプリの過去データを遡れる範囲として十分な幅を確保する。
-    private let yearRange: [Int]
-    private let monthRange: [Int] = Array(1...12)
-
-    @State private var selectedYear: Int
-    @State private var selectedMonth: Int
-
-    init(initialMonth: Date, calendar: Calendar, onPick: @escaping (Date) -> Void) {
-        self.initialMonth = initialMonth
-        self.calendar = calendar
-        self.onPick = onPick
-
-        let components = calendar.dateComponents([.year, .month], from: initialMonth)
-        let currentYear = calendar.component(.year, from: Date())
-        let startYear = min(components.year ?? currentYear, 2015)
-        let endYear = max(currentYear + 1, components.year ?? currentYear)
-        self.yearRange = Array((startYear...endYear).reversed())
-
-        _selectedYear = State(initialValue: components.year ?? currentYear)
-        _selectedMonth = State(initialValue: components.month ?? 1)
-    }
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    Picker("年", selection: $selectedYear) {
-                        ForEach(yearRange, id: \.self) { year in
-                            Text("\(year)年").tag(year)
-                        }
-                    }
-                    .pickerStyle(.wheel)
-                    .frame(maxWidth: .infinity)
-
-                    Picker("月", selection: $selectedMonth) {
-                        ForEach(monthRange, id: \.self) { month in
-                            Text("\(month)月").tag(month)
-                        }
-                    }
-                    .pickerStyle(.wheel)
-                    .frame(maxWidth: .infinity)
-                }
-                .padding(.horizontal, 12)
-            }
-            .navigationTitle("年月を選択")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("キャンセル") { dismiss() }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("表示") {
-                        var components = DateComponents()
-                        components.year = selectedYear
-                        components.month = selectedMonth
-                        components.day = 1
-                        if let date = calendar.date(from: components) {
-                            onPick(date)
-                        }
-                        dismiss()
-                    }
-                    .fontWeight(.bold)
-                }
-            }
-        }
-    }
 }
 
 struct AllHistoryView: View {
@@ -2112,7 +1419,6 @@ struct AllHistoryView: View {
     private var externalEditingExpense: Binding<ExpenseItem?>?
     @State private var viewMode: Int = 0
     @State private var localEditingExpense: ExpenseItem?
-    @State private var searchText = ""
 
     init(editingExpense: Binding<ExpenseItem?>? = nil) {
         self.externalEditingExpense = editingExpense
@@ -2122,21 +1428,12 @@ struct AllHistoryView: View {
         externalEditingExpense ?? $localEditingExpense
     }
 
-    private var filteredExpenses: [ExpenseItem] {
-        guard !searchText.isEmpty else { return allExpenses }
-        let q = searchText.lowercased()
-        return allExpenses.filter {
-            $0.title.lowercased().contains(q) ||
-            $0.category.lowercased().contains(q) ||
-            $0.project.lowercased().contains(q) ||
-            $0.note.lowercased().contains(q)
-        }
-    }
-
     var groupedByMonth: [(String, [ExpenseItem])] {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy年MM月"
-        let dict = Dictionary(grouping: filteredExpenses) { formatter.string(from: $0.timestamp) }
+        let dict = Dictionary(grouping: allExpenses) { item in
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy年MM月"
+            return formatter.string(from: item.timestamp)
+        }
         return dict.sorted { $0.key > $1.key }
     }
 
@@ -2151,9 +1448,8 @@ struct AllHistoryView: View {
                 .padding()
 
                 List {
-                    if filteredExpenses.isEmpty {
-                        Text(searchText.isEmpty ? "まだ記録がありません" : "「\(searchText)」に一致する経費はありません")
-                            .foregroundColor(.gray)
+                    if allExpenses.isEmpty {
+                        Text("まだ記録がありません").foregroundColor(.gray)
                     } else if viewMode == 0 {
                         ForEach(groupedByMonth, id: \.0) { monthString, itemsInMonth in
                             Section(header: Text(monthString).taxSuiteListHeaderStyle()) {
@@ -2166,7 +1462,7 @@ struct AllHistoryView: View {
                             }
                         }
                     } else {
-                        ForEach(filteredExpenses) { expense in
+                        ForEach(allExpenses) { expense in
                             expenseRow(expense)
                         }
                         .onDelete(perform: deleteAllExpenses)
@@ -2177,7 +1473,6 @@ struct AllHistoryView: View {
         }
         .navigationTitle("すべての履歴")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, prompt: "経費名・カテゴリ・プロジェクトで検索")
         .sheet(item: editingExpense) { expense in
             ExpenseEditView(expense: expense)
         }
@@ -2187,7 +1482,7 @@ struct AllHistoryView: View {
         Button(action: { editingExpense.wrappedValue = expense }) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(expense.title).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
+                    Text(expense.title).font(.subheadline.weight(.semibold)).foregroundColor(.black)
                     HStack {
                         Text(expense.project)
                             .font(.caption2)
@@ -2205,7 +1500,7 @@ struct AllHistoryView: View {
                 Spacer()
                 Text("¥\(Int(expense.effectiveAmount).formatted())")
                     .taxSuiteAmountStyle(size: 16, weight: .semibold, tracking: -0.2)
-                    .foregroundColor(.primary)
+                    .foregroundColor(.black)
             }
             .padding(.vertical, 2)
         }
@@ -2263,7 +1558,7 @@ struct TaxKnowledgeGlossaryView: View {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text(term.title)
                                             .font(.headline)
-                                            .foregroundColor(.primary)
+                                            .foregroundColor(.black)
                                         Text(term.summary)
                                             .font(.caption)
                                             .foregroundColor(.gray)
@@ -2308,54 +1603,8 @@ struct GlossaryTermDetailView: View {
 
                     Text(term.detail)
                         .font(.body)
-                        .foregroundColor(.primary)
+                        .foregroundColor(.black)
                         .lineSpacing(6)
-
-                    if let sources = term.sources, !sources.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "link")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                Text("参考（公式ソース）")
-                                    .font(.subheadline.bold())
-                                    .foregroundColor(.secondary)
-                            }
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(sources, id: \.url) { source in
-                                    if let url = URL(string: source.url) {
-                                        Link(destination: url) {
-                                            HStack(alignment: .top, spacing: 8) {
-                                                Image(systemName: "arrow.up.right.square")
-                                                    .font(.footnote)
-                                                    .foregroundColor(.blue)
-                                                    .padding(.top, 2)
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(source.title)
-                                                        .font(.subheadline)
-                                                        .foregroundColor(.blue)
-                                                        .multilineTextAlignment(.leading)
-                                                    Text(source.url)
-                                                        .font(.caption2)
-                                                        .foregroundColor(.secondary)
-                                                        .lineLimit(1)
-                                                        .truncationMode(.middle)
-                                                }
-                                                Spacer(minLength: 0)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Text("※ 最新の内容は公式サイトでご確認ください。")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.blue.opacity(0.05))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                    }
 
                     Spacer(minLength: 0)
                 }
@@ -2365,202 +1614,6 @@ struct GlossaryTermDetailView: View {
         }
         .navigationTitle(term.title)
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-// MARK: - ExpenseGuideView
-
-private struct ExpenseGuideTemplate: Identifiable {
-    let id = UUID()
-    let title: String
-    let category: String
-    let note: String
-}
-
-private struct ExpenseGuideProfession: Identifiable {
-    let id: String
-    let name: String
-    let icon: String
-    let templates: [ExpenseGuideTemplate]
-}
-
-struct ExpenseGuideView: View {
-    @State private var selectedProfessionID: String = "common"
-    @State private var addingTemplate: ExpenseGuideTemplate?
-
-    private static let professions: [ExpenseGuideProfession] = [
-        ExpenseGuideProfession(id: "common", name: "共通", icon: "person.fill", templates: [
-            ExpenseGuideTemplate(title: "書籍・参考書",       category: "新聞図書費",   note: "仕事に関連する書籍・参考資料"),
-            ExpenseGuideTemplate(title: "打ち合わせ交通費",   category: "旅費交通費",   note: "打ち合わせ先への往復交通費（電車・バス等）"),
-            ExpenseGuideTemplate(title: "カフェ（打ち合わせ）", category: "会議費",     note: "取引先との打ち合わせ時のカフェ・飲食代"),
-            ExpenseGuideTemplate(title: "スマホ通信費",       category: "通信費",       note: "業務用スマートフォンの月額通信費（按分あり）"),
-            ExpenseGuideTemplate(title: "自宅家賃（在宅分）", category: "地代家賃",     note: "在宅ワーク分の家賃（事業割合で按分）"),
-            ExpenseGuideTemplate(title: "電気代（在宅分）",   category: "水道光熱費",   note: "在宅作業時の電気代（事業割合で按分）"),
-            ExpenseGuideTemplate(title: "SaaS・ツール月額",   category: "通信費",       note: "業務で使うソフトウェア・アプリの月額利用料"),
-        ]),
-        ExpenseGuideProfession(id: "engineer", name: "エンジニア", icon: "laptopcomputer", templates: [
-            ExpenseGuideTemplate(title: "AWSサーバー代",       category: "通信費",     note: "本番・開発環境のクラウドインフラ費用"),
-            ExpenseGuideTemplate(title: "ドメイン取得・更新", category: "通信費",       note: "サービスやポートフォリオ用ドメイン代"),
-            ExpenseGuideTemplate(title: "GitHub / GitLab",    category: "通信費",       note: "ソースコード管理ツールの月額利用料"),
-            ExpenseGuideTemplate(title: "技術書・オンライン講座", category: "新聞図書費", note: "スキルアップ用書籍・Udemy等の動画講座"),
-            ExpenseGuideTemplate(title: "キーボード・マウス", category: "消耗品費",     note: "業務用入力デバイスの購入費"),
-            ExpenseGuideTemplate(title: "モニター・ディスプレイ", category: "消耗品費", note: "作業効率向上のための外部ディスプレイ購入"),
-        ]),
-        ExpenseGuideProfession(id: "designer", name: "デザイナー", icon: "paintbrush.fill", templates: [
-            ExpenseGuideTemplate(title: "Adobe Creative Cloud", category: "通信費",    note: "Illustrator・Photoshop等のサブスク月額"),
-            ExpenseGuideTemplate(title: "Figma",               category: "通信費",     note: "UIデザイン・プロトタイプ作成ツールの月額利用料"),
-            ExpenseGuideTemplate(title: "商用フォント購入",    category: "消耗品費",    note: "ロゴ・資料制作用フォントのライセンス料"),
-            ExpenseGuideTemplate(title: "素材・ストック画像",  category: "消耗品費",    note: "写真・アイコン素材の購入費"),
-            ExpenseGuideTemplate(title: "外付けSSD・HDD",      category: "消耗品費",    note: "制作データのバックアップ用ストレージ"),
-            ExpenseGuideTemplate(title: "カラーキャリブレーター", category: "消耗品費", note: "モニター色精度管理ツールの購入"),
-        ]),
-        ExpenseGuideProfession(id: "writer", name: "ライター", icon: "pencil", templates: [
-            ExpenseGuideTemplate(title: "取材交通費",           category: "旅費交通費", note: "記事・コラム取材のための現地移動費"),
-            ExpenseGuideTemplate(title: "体験・入場料（取材）", category: "会議費",     note: "記事ネタのための施設・イベント参加費"),
-            ExpenseGuideTemplate(title: "Webホスティング",      category: "通信費",     note: "ブログ・オウンドメディアのサーバー費用"),
-            ExpenseGuideTemplate(title: "SEO・分析ツール",      category: "通信費",     note: "キーワード調査・アクセス解析ツールの月額費"),
-            ExpenseGuideTemplate(title: "文具・ノート",         category: "消耗品費",   note: "取材メモ・構成案作成用の文房具類"),
-        ]),
-        ExpenseGuideProfession(id: "creator", name: "動画クリエイター", icon: "video.fill", templates: [
-            ExpenseGuideTemplate(title: "動画編集ソフト",     category: "通信費",       note: "Premiere Pro・DaVinci Resolve等の利用料"),
-            ExpenseGuideTemplate(title: "BGM・SE素材",        category: "消耗品費",     note: "動画BGM・効果音素材の購入・利用費"),
-            ExpenseGuideTemplate(title: "撮影機材消耗品",     category: "消耗品費",     note: "SDカード・バッテリー・フィルター等"),
-            ExpenseGuideTemplate(title: "マイク・音声機器",   category: "消耗品費",     note: "収録用マイクやオーディオインターフェース"),
-            ExpenseGuideTemplate(title: "ロケ地交通費",       category: "旅費交通費",   note: "撮影現地への移動交通費"),
-            ExpenseGuideTemplate(title: "クラウドストレージ", category: "通信費",       note: "動画素材・データ保管用クラウドの月額費"),
-        ]),
-        ExpenseGuideProfession(id: "photographer", name: "フォトグラファー", icon: "camera.fill", templates: [
-            ExpenseGuideTemplate(title: "カメラ消耗品",         category: "消耗品費",   note: "SDカード・バッテリー・フィルター等"),
-            ExpenseGuideTemplate(title: "現像・プリント費",     category: "消耗品費",   note: "写真の現像・印刷・プリントアウト費用"),
-            ExpenseGuideTemplate(title: "スタジオレンタル",     category: "地代家賃",   note: "撮影スタジオの使用料"),
-            ExpenseGuideTemplate(title: "写真編集ソフト",       category: "通信費",     note: "Lightroom・Photoshop等の月額利用料"),
-            ExpenseGuideTemplate(title: "ポートフォリオサイト", category: "通信費",     note: "作品掲載サイトのサーバー・ドメイン代"),
-        ]),
-        ExpenseGuideProfession(id: "consultant", name: "コンサルタント", icon: "briefcase.fill", templates: [
-            ExpenseGuideTemplate(title: "名刺・印刷物",   category: "消耗品費",         note: "商談・営業用の名刺印刷費"),
-            ExpenseGuideTemplate(title: "接待・会食費",   category: "接待交際費",       note: "クライアントとの接待・会食費"),
-            ExpenseGuideTemplate(title: "セミナー参加費", category: "新聞図書費",       note: "業界セミナー・研修への参加費"),
-            ExpenseGuideTemplate(title: "提案書印刷・製本", category: "消耗品費",       note: "クライアント向け提案書の印刷・製本費"),
-        ]),
-        ExpenseGuideProfession(id: "instructor", name: "講師・インストラクター", icon: "person.2.fill", templates: [
-            ExpenseGuideTemplate(title: "教材・テキスト費",   category: "新聞図書費",   note: "授業・講座で使用する教材・テキスト代"),
-            ExpenseGuideTemplate(title: "会場使用料",         category: "地代家賃",     note: "講義・ワークショップ開催の会場費"),
-            ExpenseGuideTemplate(title: "Zoom・配信ツール",   category: "通信費",       note: "オンライン授業・配信プラットフォームの月額費"),
-            ExpenseGuideTemplate(title: "配布資料印刷費",     category: "消耗品費",     note: "受講者への配布レジュメ・テキスト印刷費"),
-        ]),
-    ]
-
-    private var selectedProfession: ExpenseGuideProfession {
-        Self.professions.first { $0.id == selectedProfessionID } ?? Self.professions[0]
-    }
-
-    var body: some View {
-        TaxSuiteScreenSurface {
-            List {
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("職業別 経費ガイド")
-                            .font(.title3.bold())
-                        Text("よく使われる経費をサンプルとして追加できます。タップして金額を入力し保存してください。")
-                            .font(.caption)
-                            .foregroundColor(.gray)
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                Section {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(Self.professions) { profession in
-                                Button {
-                                    selectedProfessionID = profession.id
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: profession.icon)
-                                            .font(.system(size: 11, weight: .semibold))
-                                        Text(profession.name)
-                                            .font(.subheadline.weight(.semibold))
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        selectedProfessionID == profession.id
-                                            ? Color.accentColor
-                                            : Color.primary.opacity(0.07)
-                                    )
-                                    .foregroundColor(
-                                        selectedProfessionID == profession.id ? .white : .primary
-                                    )
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .animation(.easeInOut(duration: 0.15), value: selectedProfessionID)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-
-                Section("よく使われる経費") {
-                    ForEach(selectedProfession.templates) { template in
-                        Button {
-                            addingTemplate = template
-                        } label: {
-                            HStack(alignment: .center, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(template.title)
-                                        .font(.body.weight(.medium))
-                                        .foregroundColor(.primary)
-                                    Text(template.note)
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(2)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 6) {
-                                    Text(template.category)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundColor(.blue)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(Color.blue.opacity(0.1))
-                                        .clipShape(Capsule())
-                                    Image(systemName: "plus.circle.fill")
-                                        .font(.system(size: 22))
-                                        .foregroundColor(.accentColor)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Section {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "info.circle")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .padding(.top, 1)
-                        Text("追加後に金額を入力してください。金額なしでは保存できません。")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-        }
-        .navigationTitle("経費ガイド")
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $addingTemplate) { template in
-            ExpenseEditView(
-                expense: nil,
-                initialTitle: template.title,
-                initialCategory: template.category,
-                initialNote: template.note
-            )
-        }
     }
 }
 
@@ -2625,7 +1678,7 @@ struct CSVPreviewView: View {
                 Text(expense.title)
                     .font(.body)
                     .fontWeight(.semibold)
-                    .foregroundColor(.primary)
+                    .foregroundColor(.black)
 
                 HStack(spacing: 6) {
                     Text(expense.timestamp, format: .dateTime.month().day())
@@ -2707,9 +1760,8 @@ struct ReportDraftComposerView: View {
     @State private var sharePayload: SharePayload?
     @State private var exportErrorMessage: String?
 
-    // Gmail 送信・下書き作成の状態
+    // Gmail 下書き作成の状態
     @State private var gmailDraftStatus: GmailDraftStatus = .idle
-    @State private var gmailSendStatus: GmailDraftStatus = .idle
 
     enum GmailDraftStatus: Equatable {
         case idle
@@ -2821,7 +1873,7 @@ struct ReportDraftComposerView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(preview.subject)
                             .font(.headline)
-                            .foregroundColor(.primary)
+                            .foregroundColor(.black)
 
                         Text(preview.body)
                             .font(.subheadline)
@@ -2831,84 +1883,61 @@ struct ReportDraftComposerView: View {
                     .padding(.vertical, 4)
                 }
 
-                // Gmail 送信セクション
+                // Gmail 直接送信セクション
                 Section {
-                    // 直接送信ボタン（宛先が必須）
-                    Button(action: { Task { await sendGmailDirectly() } }) {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                if gmailSendStatus == .creating {
-                                    ProgressView().progressViewStyle(.circular).scaleEffect(0.85)
-                                } else if gmailSendStatus == .success {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundColor(.green).font(.system(size: 20))
-                                } else {
-                                    Image(systemName: "paperplane.fill")
-                                        .foregroundColor(.white).font(.system(size: 16))
-                                }
-                            }
-                            .frame(width: 24, height: 24)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(gmailSendStatus == .success ? "送信しました！" : "Gmail で直接送信")
-                                    .font(.headline).foregroundColor(.white)
-                                Text(advisorEmail.isEmpty ? "宛先メールアドレスを入力してください" : "送信先: \(advisorEmail)")
-                                    .font(.caption).foregroundColor(.white.opacity(0.8))
-                            }
-                            Spacer()
-                        }
-                        .padding(.vertical, 10).padding(.horizontal, 4)
-                    }
-                    .listRowBackground(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(gmailSendStatus == .success ? Color.green : Color.blue)
-                            .padding(.vertical, 2)
-                    )
-                    .disabled(advisorEmail.isEmpty || gmailSendStatus == .creating)
-
-                    if case .failure(let msg) = gmailSendStatus {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
-                            Text(msg).font(.caption).foregroundColor(.orange)
-                        }
-                        .padding(.vertical, 4)
-                    }
-
-                    // 下書き保存ボタン（確認してから送りたい場合）
                     Button(action: { Task { await createGmailDraft() } }) {
                         HStack(spacing: 12) {
                             ZStack {
                                 if gmailDraftStatus == .creating {
-                                    ProgressView().progressViewStyle(.circular).scaleEffect(0.85)
+                                    ProgressView()
+                                        .progressViewStyle(.circular)
+                                        .scaleEffect(0.85)
                                 } else if gmailDraftStatus == .success {
                                     Image(systemName: "checkmark.circle.fill")
-                                        .foregroundColor(.green).font(.system(size: 20))
+                                        .foregroundColor(.green)
+                                        .font(.system(size: 20))
                                 } else {
                                     Image(systemName: "tray.and.arrow.up.fill")
-                                        .foregroundColor(.secondary).font(.system(size: 16))
+                                        .foregroundColor(.white)
+                                        .font(.system(size: 16))
                                 }
                             }
                             .frame(width: 24, height: 24)
+
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(gmailDraftStatus == .success ? "下書きを保存しました" : "下書きとして保存")
-                                    .font(.subheadline).foregroundColor(.primary)
-                                Text("Gmail アプリの「下書き」から確認して送信")
-                                    .font(.caption).foregroundColor(.secondary)
+                                Text(gmailDraftStatus == .success ? "Gmail に下書きを保存しました" : "Gmail に下書きを作成")
+                                    .font(.headline)
+                                    .foregroundColor(.white)
+                                Text(gmailDraftStatus == .success
+                                     ? "Gmail アプリの「下書き」から確認できます"
+                                     : advisorEmail.isEmpty ? "宛先メールアドレスを入力するとToに自動入力" : "宛先: \(advisorEmail)")
+                                    .font(.caption)
+                                    .foregroundColor(.white.opacity(0.8))
                             }
                             Spacer()
                         }
-                        .padding(.vertical, 6).padding(.horizontal, 4)
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 4)
                     }
+                    .listRowBackground(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(gmailDraftStatus == .success ? Color.green : Color.black)
+                            .padding(.vertical, 2)
+                    )
                     .disabled(gmailDraftStatus == .creating)
 
                     if case .failure(let msg) = gmailDraftStatus {
                         HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
-                            Text(msg).font(.caption).foregroundColor(.orange)
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundColor(.orange)
+                            Text(msg)
+                                .font(.caption)
+                                .foregroundColor(.orange)
                         }
                         .padding(.vertical, 4)
                     }
                 } footer: {
-                    Text("Gmail にログイン済みの場合のみ利用できます。直接送信は宛先メールアドレスが必須です。")
+                    Text("Gmail アカウントにログインしていると、ワンタップで下書きが作成されます。")
                         .font(.caption2)
                 }
 
@@ -3002,48 +2031,6 @@ struct ReportDraftComposerView: View {
         }
     }
 
-    // MARK: - Gmail 直接送信
-
-    @MainActor
-    private func sendGmailDirectly() async {
-        guard GoogleAuthService.shared.isSignedIn else {
-            gmailSendStatus = .failure("Googleアカウントにログインしてください（設定 → 連携）")
-            return
-        }
-        guard !advisorEmail.isEmpty else { return }
-
-        gmailSendStatus = .creating
-
-        do {
-            let pkg = try ReportDraftBuilder.makeDraft(
-                expenses: expenses,
-                incomes: incomes,
-                format: selectedFormat,
-                reportType: reportType,
-                advisorName: advisorName,
-                senderName: senderName,
-                businessName: businessName,
-                targetMonth: targetMonth,
-                note: note,
-                taxRate: taxRate
-            )
-
-            try await GmailAPIService.shared.sendEmail(
-                to: advisorEmail,
-                subject: pkg.subject,
-                body: pkg.body,
-                csvURL: pkg.attachments.first
-            )
-
-            withAnimation(.spring(response: 0.4)) { gmailSendStatus = .success }
-            try? await Task.sleep(for: .seconds(3))
-            withAnimation { gmailSendStatus = .idle }
-
-        } catch {
-            gmailSendStatus = .failure(error.localizedDescription)
-        }
-    }
-
     // MARK: - 共有シート（フォールバック）
 
     private func shareDraft() {
@@ -3076,12 +2063,13 @@ struct SettingsView: View {
     @Query(sort: \IncomeItem.timestamp, order: .reverse) private var incomes: [IncomeItem]
     @Binding var taxRate: Double
     @AppStorage("isTaxSuiteProEnabled") private var isTaxSuiteProEnabled = false
-    @State private var store = TaxSuiteStore.shared
-    @State private var showingProModal = false
     @State private var exportFile: ExportFile?
     @State private var exportErrorMessage: String?
     @State private var selectedExportFormat: ExportFormat = .standard
-    @State private var showingHowTo = false
+    @State private var projectNameDrafts = TaxSuiteWidgetStore.loadProjectNames()
+    @State private var savedProjectNames = TaxSuiteWidgetStore.loadProjectNames()
+    @State private var isMigratingProjects = false
+    @State private var projectMigrationErrorMessage: String?
     // Google Auth の状態を監視（@Observable singleton）
     @State private var authService = GoogleAuthService.shared
 
@@ -3089,147 +2077,139 @@ struct SettingsView: View {
         NavigationStack {
             TaxSuiteScreenSurface {
                 List {
-                    // MARK: - Pro (featured)
                     Section {
-                        Button { showingProModal = true } label: {
-                            VStack(alignment: .leading, spacing: 14) {
-                                HStack(alignment: .center, spacing: 12) {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(
-                                                LinearGradient(
-                                                    colors: [
-                                                        Color.yellow.opacity(0.9),
-                                                        Color.orange.opacity(0.85)
-                                                    ],
-                                                    startPoint: .topLeading,
-                                                    endPoint: .bottomTrailing
-                                                )
-                                            )
-                                            .frame(width: 38, height: 38)
-                                        Image(systemName: "crown.fill")
-                                            .font(.system(size: 18, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("TaxSuite Pro")
-                                            .font(.title3.weight(.bold))
-                                            .foregroundColor(.primary)
-                                        Text(store.isPurchased ? "すべての機能を利用できます" : "もっと便利になる拡張機能")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                    proStatusPill(isOn: store.isPurchased)
-                                }
-                                VStack(alignment: .leading, spacing: 8) {
-                                    proFeatureRow(icon: "infinity",                 text: "経費・売上の登録数が無制限")
-                                    proFeatureRow(icon: "doc.text.magnifyingglass", text: "レシートスキャン自動読み取り")
-                                    proFeatureRow(icon: "icloud.fill",              text: "iCloud同期（今後対応予定）")
-                                    proFeatureRow(icon: "sparkles",                 text: "AIによるカテゴリ自動提案")
-                                }
-                                .padding(.leading, 2)
-                                Text(store.isPurchased
-                                     ? "ご利用ありがとうございます。"
-                                     : "タップして詳細・購入画面へ")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
+                        Button {
+                            isTaxSuiteProEnabled.toggle()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text("TaxSuite Pro")
+                                    .font(.headline)
+                                    .foregroundColor(.black)
+                                Spacer()
+                                Text(isTaxSuiteProEnabled ? "ON" : "OFF")
+                                    .font(.caption.bold())
+                                    .foregroundColor(isTaxSuiteProEnabled ? .green : .secondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background((isTaxSuiteProEnabled ? Color.green : Color.gray).opacity(0.12))
+                                    .clipShape(Capsule())
                             }
-                            .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .sheet(isPresented: $showingProModal) { ProUpgradeView() }
-
-                    // MARK: - 個人設定
-                    Section {
-                        NavigationLink(destination: PersonalSettingsView(taxRate: $taxRate)) {
-                            settingsNavContent(
-                                icon: "person.crop.circle.fill",
-                                tint: .blue,
-                                title: "個人設定",
-                                subtitle: "税率・プロジェクト名を管理"
-                            )
+                            .padding(.vertical, 4)
                         }
                     }
-
-                    // MARK: - 入力を速く
-                    Section {
-                        NavigationLink(destination: WidgetButtonSettingsView()) {
-                            settingsNavContent(
-                                icon: "square.grid.2x2.fill",
-                                tint: .purple,
-                                title: "ショートカット",
-                                subtitle: "ダッシュボードとホーム画面で共通"
-                            )
-                        }
-                        NavigationLink(destination: RecurringExpensesSettingsView()) {
-                            settingsNavContent(
-                                icon: "arrow.triangle.2.circlepath",
-                                tint: .blue,
-                                title: "固定費",
-                                subtitle: "毎月自動で登録される経費を管理"
-                            )
-                        }
-                        NavigationLink(destination: LocationTriggersView()) {
-                            settingsNavContent(
-                                icon: "mappin.and.ellipse",
-                                tint: .red,
-                                title: "場所でリマインド",
-                                subtitle: "到着通知で経費をワンタップ記録"
-                            )
-                        }
-                    } header: {
-                        Text("入力を速く")
-                    }
-
-                    // MARK: - データ
-                    Section(
-                        header: Text("データ"),
-                        footer: Text("⚠️ iCloud同期は現在準備中です。機種変更の前に必ずCSVで書き出してバックアップを取ってください。")
-                            .foregroundColor(.secondary)
-                    ) {
+                    Section(header: Text("計算設定")) {
                         HStack {
-                            settingsIconTile("doc.text", tint: .gray)
-                            Text("書き出し形式")
-                                .font(.body)
-                                .foregroundColor(.primary)
+                            Text("推定税率")
                             Spacer()
+                            Picker("", selection: $taxRate) {
+                                Text("10%").tag(0.1)
+                                Text("20%").tag(0.2)
+                                Text("30%").tag(0.3)
+                            }
+                            .tint(.black)
+                        }
+                    }
+                    Section(
+                        header: Text("プロジェクト設定"),
+                        footer: Text("3つまで自由に変更できます。空欄は「メイン業 / 副業 / その他」に戻ります。")
+                    ) {
+                        ForEach(projectNameDrafts.indices, id: \.self) { index in
+                            TextField("プロジェクト\(index + 1)", text: Binding(
+                                get: { projectNameDrafts[index] },
+                                set: { projectNameDrafts[index] = $0 }
+                            ))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .onSubmit(saveProjectNames)
+                        }
+                    }
+                    Section(header: Text("固定費")) {
+                        NavigationLink(destination: RecurringExpensesSettingsView()) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                    .foregroundColor(.blue)
+                                Text("固定費を管理")
+                                    .font(.headline)
+                                    .foregroundColor(.black)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    Section(header: Text("ショートカット")) {
+                        NavigationLink(destination: WidgetButtonSettingsView()) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "square.grid.2x2.fill")
+                                    .foregroundColor(.purple)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("ショートカットを設定")
+                                        .font(.headline)
+                                        .foregroundColor(.black)
+                                    Text("ダッシュボードとホーム画面で共通")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    Section(header: Text("場所でリマインド")) {
+                        NavigationLink(destination: LocationTriggersView()) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "mappin.and.ellipse")
+                                    .foregroundColor(.red)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("ジオフェンス設定")
+                                        .font(.headline)
+                                        .foregroundColor(.black)
+                                    Text("到着通知で経費をワンタップ記録")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    Section(header: Text("データ")) {
+                        LabeledContent("書き出し形式") {
                             Picker("書き出し形式", selection: $selectedExportFormat) {
                                 ForEach(ExportFormat.allCases) { format in
                                     Text(format.rawValue).tag(format)
                                 }
                             }
                             .labelsHidden()
-                            .tint(.primary)
+                            .tint(.black)
                         }
-                        .padding(.vertical, 2)
 
                         NavigationLink(destination: CSVPreviewView(format: selectedExportFormat)) {
-                            settingsNavContent(
-                                icon: "doc.text.magnifyingglass",
-                                tint: .blue,
-                                title: "書き出し結果をプレビュー",
-                                trailing: selectedExportFormat.rawValue
-                            )
-                        }
-
-                        Button(action: exportCSV) {
                             HStack(spacing: 12) {
-                                settingsIconTile("square.and.arrow.up.fill", tint: .orange)
-                                Text("CSVを書き出す")
-                                    .font(.body.weight(.medium))
-                                    .foregroundColor(.primary)
+                                Image(systemName: "doc.text.magnifyingglass")
+                                    .foregroundColor(.blue)
+                                Text("書き出し結果をプレビュー")
+                                    .font(.headline)
+                                    .foregroundColor(.black)
                                 Spacer()
                                 Text(selectedExportFormat.rawValue)
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 4)
+                        }
+
+                        Button(action: exportCSV) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "square.and.arrow.up.fill")
+                                    .foregroundColor(.orange)
+                                Text("CSVを書き出す")
+                                    .font(.headline)
+                                    .foregroundColor(.black)
+                                Spacer()
+                                Text(selectedExportFormat.rawValue)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.vertical, 4)
                         }
                     }
-
-                    // MARK: - 連携
                     Section(header: Text("連携")) {
                         // Google アカウント認証行（@Observable で状態を自動監視）
                         GoogleSignInRow(authService: authService)
@@ -3241,139 +2221,72 @@ struct SettingsView: View {
                                     taxRate: taxRate
                                 )
                             ) {
-                                settingsNavContent(
-                                    icon: "paperplane.fill",
-                                    tint: .indigo,
-                                    title: "Gmail 用の報告下書き",
-                                    subtitle: "CSVを添付した報告メールを作成"
-                                )
+                                HStack(spacing: 12) {
+                                    Image(systemName: "paperplane.circle.fill")
+                                        .foregroundColor(.indigo)
+                                    Text("Gmail 用の報告下書き")
+                                        .font(.headline)
+                                        .foregroundColor(.black)
+                                    Spacer()
+                                }
+                                .padding(.vertical, 4)
                             }
 
-                            NavigationLink(destination: GoogleDriveExportView(taxRate: taxRate)) {
-                                settingsNavContent(
-                                    icon: "arrow.up.doc.fill",
-                                    tint: .green,
-                                    title: "Google Drive にエクスポート",
-                                    subtitle: "月別・日付別・カテゴリ別で自動整理"
-                                )
-                            }
                         } else {
                             HStack(spacing: 12) {
-                                settingsIconTile("lock.fill", tint: .gray)
+                                Image(systemName: "lock.fill")
+                                    .foregroundColor(.gray)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Gmail / Drive 連携機能")
-                                        .font(.body.weight(.medium))
-                                        .foregroundColor(.secondary)
-                                    Text("ログイン後に解放されます")
+                                    Text("Gmail 用の報告下書き")
+                                        .font(.headline)
+                                        .foregroundColor(.gray)
+                                    Text("ログイン後に解放")
                                         .font(.caption2)
                                         .foregroundColor(.secondary)
                                 }
                                 Spacer()
                             }
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 4)
                         }
                     }
-
-                    // MARK: - ヘルプ
-                    Section(header: Text("ヘルプ")) {
-                        Button {
-                            showingHowTo = true
-                        } label: {
-                            settingsNavContent(
-                                icon: "sparkles",
-                                tint: .pink,
-                                title: "使い方を見る",
-                                subtitle: "かんたんな操作のおさらい"
-                            )
-                        }
+                    Section(header: Text("学ぶ")) {
                         NavigationLink(destination: TaxKnowledgeGlossaryView()) {
-                            settingsNavContent(
-                                icon: "book.closed.fill",
-                                tint: .green,
-                                title: "税の知識ミニ辞典",
-                                subtitle: "用語や控除をすぐに確認"
-                            )
-                        }
-                        NavigationLink(destination: ExpenseGuideView()) {
-                            settingsNavContent(
-                                icon: "list.bullet.rectangle.portrait.fill",
-                                tint: .orange,
-                                title: "職業別 経費ガイド",
-                                subtitle: "職業から使える経費を確認・追加"
-                            )
-                        }
-                    }
-
-                    // MARK: - アプリについて
-                    Section(header: Text("アプリについて")) {
-                        HStack(spacing: 12) {
-                            settingsIconTile("person.fill", tint: .blue)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("クリエイター")
-                                    .font(.body.weight(.medium))
-                                    .foregroundColor(.primary)
-                                Text("Ben-Kei")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
+                            HStack(spacing: 12) {
+                                Image(systemName: "book.closed.fill")
+                                    .foregroundColor(.green)
+                                Text("税の知識ミニ辞典")
+                                    .font(.headline)
+                                    .foregroundColor(.black)
                             }
-                            Spacer()
+                            .padding(.vertical, 4)
                         }
-                        .padding(.vertical, 2)
-
-                        if let privacyURL = URL(string: "https://ben-kei-create.github.io/TaxSuite/privacy.html") {
-                            Link(destination: privacyURL) {
-                                HStack(spacing: 12) {
-                                    settingsIconTile("hand.raised.fill", tint: .blue)
-                                    Text("プライバシーポリシー")
-                                        .font(.body.weight(.medium))
-                                        .foregroundColor(.primary)
-                                    Spacer()
-                                    Image(systemName: "arrow.up.right.square")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                                .padding(.vertical, 2)
-                            }
-                        }
-
-                        if let contactURL = URL(string: "mailto:tofuodorico@gmail.com") {
-                            Link(destination: contactURL) {
-                                HStack(spacing: 12) {
-                                    settingsIconTile("envelope.fill", tint: .orange)
-                                    Text("お問い合わせ")
-                                        .font(.body.weight(.medium))
-                                        .foregroundColor(.primary)
-                                    Spacer()
-                                    Image(systemName: "arrow.up.right.square")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                                .padding(.vertical, 2)
-                            }
-                        }
-
-                        HStack(spacing: 12) {
-                            settingsIconTile("info.circle.fill", tint: .gray)
-                            Text("バージョン")
-                                .font(.body.weight(.medium))
-                                .foregroundColor(.primary)
-                            Spacer()
-                            Text(appVersionString)
-                                .font(.caption.monospacedDigit())
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(.vertical, 2)
                     }
                 }
                 .listStyle(.insetGrouped)
-                .scrollContentBackground(.hidden)
             }
             .navigationTitle("設定")
             .sheet(item: $exportFile) { exportFile in
                 ShareSheet(activityItems: [exportFile.url])
             }
-            .sheet(isPresented: $showingHowTo) {
-                OnboardingView(onComplete: { showingHowTo = false }, skipPermissions: true)
+            .overlay {
+                if isMigratingProjects {
+                    ZStack {
+                        Color.black.opacity(0.08)
+                            .ignoresSafeArea()
+
+                        VStack(spacing: 12) {
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                            Text("過去データを更新中...")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.primary)
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 18)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    }
+                    .transition(.opacity)
+                }
             }
             .alert("CSVを書き出せませんでした", isPresented: Binding(
                 get: { exportErrorMessage != nil },
@@ -3383,6 +2296,20 @@ struct SettingsView: View {
             } message: {
                 Text(exportErrorMessage ?? "不明なエラーが発生しました。")
             }
+            .alert("プロジェクト名を更新できませんでした", isPresented: Binding(
+                get: { projectMigrationErrorMessage != nil },
+                set: { if !$0 { projectMigrationErrorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(projectMigrationErrorMessage ?? "不明なエラーが発生しました。")
+            }
+            .onAppear {
+                let loadedProjectNames = TaxSuiteWidgetStore.loadProjectNames()
+                projectNameDrafts = loadedProjectNames
+                savedProjectNames = loadedProjectNames
+            }
+            .onDisappear(perform: saveProjectNames)
         }
     }
 
@@ -3395,314 +2322,103 @@ struct SettingsView: View {
         }
     }
 
-    private var appVersionString: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "1.0"
-        let build = info?["CFBundleVersion"] as? String ?? "1"
-        return "\(version) (\(build))"
-    }
-
-    private func proFeatureRow(icon: String, text: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
-            Text(text)
-                .font(.caption)
-                .foregroundColor(.primary.opacity(0.85))
-            Spacer()
-        }
-    }
-
-    /// Pro の ON/OFF をピルで表示。形＋色＋アイコンで識別できるよう配色に依存しない。
-    private func proStatusPill(isOn: Bool) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: isOn ? "checkmark" : "circle.dashed")
-                .font(.caption2.weight(.bold))
-            Text(isOn ? "ON" : "OFF")
-                .font(.caption.weight(.bold))
-        }
-        .foregroundColor(isOn ? .green : .secondary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(
-            Capsule().fill(
-                (isOn ? Color.green : Color.secondary).opacity(0.12)
-            )
-        )
-        .overlay(
-            Capsule().strokeBorder(
-                (isOn ? Color.green : Color.secondary).opacity(0.25),
-                lineWidth: 0.5
-            )
-        )
-    }
-
-    /// 設定行のアイコンタイル。すべての行で共通の形状（角丸正方形）を使うことで、
-    /// 色に頼らず視覚的な整列と階層を作る。
-    private func settingsIconTile(_ name: String, tint: Color) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(tint)
-            .frame(width: 30, height: 30)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(tint.opacity(0.14))
-            )
-    }
-
-    /// NavigationLink / Button 内に置く統一された行レイアウト。
-    /// タイトル・サブタイトル・末尾要素を型の一貫した形で表示する。
-    @ViewBuilder
-    private func settingsNavContent(
-        icon: String,
-        tint: Color,
-        title: String,
-        subtitle: String? = nil,
-        trailing: String? = nil
-    ) -> some View {
-        HStack(spacing: 12) {
-            settingsIconTile(icon, tint: tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body.weight(.medium))
-                    .foregroundColor(.primary)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
-            }
-            Spacer()
-            if let trailing {
-                Text(trailing)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-}
-
-// MARK: - PersonalSettingsView
-
-private struct PersonalSettingsView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Binding var taxRate: Double
-
-    @State private var projectNameDrafts = TaxSuiteWidgetStore.loadProjectNames()
-    @State private var savedProjectNames = TaxSuiteWidgetStore.loadProjectNames()
-    @State private var isMigratingProjects = false
-    @State private var projectMigrationErrorMessage: String?
-
-    var body: some View {
-        TaxSuiteScreenSurface {
-            List {
-                // MARK: 計算設定
-                Section {
-                    HStack {
-                        iconTile("percent", tint: .teal)
-                        Text("推定税率")
-                            .font(.body)
-                            .foregroundColor(.primary)
-                        Spacer()
-                        Picker("", selection: $taxRate) {
-                            Text("10%").tag(0.1)
-                            Text("20%").tag(0.2)
-                            Text("30%").tag(0.3)
-                        }
-                        .tint(.primary)
-                    }
-                    .padding(.vertical, 2)
-                } header: {
-                    Text("計算")
-                } footer: {
-                    Text("売上規模によって目安の税率を選択してください。わからなければ20%のままで問題ありません。")
-                }
-
-                // MARK: プロジェクト
-                Section(
-                    header: Text("プロジェクト"),
-                    footer: Text("デフォルトの3つに加えて最大\(TaxSuiteWidgetSupport.maxProjectCount)個まで追加できます。名前は自由に変更でき、空欄は「メイン業 / 副業 / その他」に戻ります。")
-                ) {
-                    ForEach(projectNameDrafts.indices, id: \.self) { index in
-                        HStack(spacing: 12) {
-                            projectBadge(index: index)
-                            TextField("プロジェクト\(index + 1)", text: Binding(
-                                get: { projectNameDrafts[index] },
-                                set: { projectNameDrafts[index] = $0 }
-                            ))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .onSubmit(saveProjectNames)
-                        }
-                    }
-                    .onDelete { indexSet in deleteProjectRows(at: indexSet) }
-
-                    if projectNameDrafts.count < TaxSuiteWidgetSupport.maxProjectCount {
-                        Button { addProjectRow() } label: {
-                            HStack(spacing: 12) {
-                                iconTile("plus", tint: .blue)
-                                Text("プロジェクトを追加")
-                                    .font(.body.weight(.medium))
-                                    .foregroundColor(.blue)
-                                Spacer()
-                                Text("\(projectNameDrafts.count) / \(TaxSuiteWidgetSupport.maxProjectCount)")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundColor(.secondary)
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    } else {
-                        HStack(spacing: 12) {
-                            iconTile("checkmark", tint: .gray)
-                            Text("上限に達しました")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Text("\(projectNameDrafts.count) / \(TaxSuiteWidgetSupport.maxProjectCount)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-        }
-        .navigationTitle("個人設定")
-        .overlay {
-            if isMigratingProjects {
-                ZStack {
-                    Color.primary.opacity(0.08).ignoresSafeArea()
-                    VStack(spacing: 12) {
-                        ProgressView().progressViewStyle(.circular)
-                        Text("過去データを更新中...")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.primary)
-                    }
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 18)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                }
-                .transition(.opacity)
-            }
-        }
-        .alert("プロジェクト名を更新できませんでした", isPresented: Binding(
-            get: { projectMigrationErrorMessage != nil },
-            set: { if !$0 { projectMigrationErrorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(projectMigrationErrorMessage ?? "不明なエラーが発生しました。")
-        }
-        .onAppear {
-            let loaded = TaxSuiteWidgetStore.loadProjectNames()
-            projectNameDrafts = loaded
-            savedProjectNames = loaded
-        }
-        .onDisappear(perform: saveProjectNames)
-    }
-
-    // MARK: Helpers
-
-    private func iconTile(_ name: String, tint: Color) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(tint.opacity(0.15))
-                .frame(width: 32, height: 32)
-            Image(systemName: name)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(tint)
-        }
-    }
-
-    private func projectBadge(index: Int) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(0.07))
-                .frame(width: 26, height: 26)
-            Text("\(index + 1)")
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundColor(.secondary)
-        }
-    }
-
-    // MARK: Project management
-
     private func saveProjectNames() {
         let previousNames = savedProjectNames
         let normalizedNames = TaxSuiteWidgetStore.saveProjectNames(projectNameDrafts)
         projectNameDrafts = normalizedNames
         savedProjectNames = normalizedNames
+
         let renamePairs = renamedProjectPairs(from: previousNames, to: normalizedNames)
         guard !renamePairs.isEmpty else { return }
-        Task { await migrateProjectReferences(using: renamePairs) }
-    }
 
-    private func addProjectRow() {
-        guard projectNameDrafts.count < TaxSuiteWidgetSupport.maxProjectCount else { return }
-        projectNameDrafts.append("")
-    }
-
-    private func deleteProjectRows(at offsets: IndexSet) {
-        let minCount = TaxSuiteWidgetSupport.minProjectCount
-        guard projectNameDrafts.count > minCount else { return }
-        let maxDeletable = projectNameDrafts.count - minCount
-        let allowedOffsets = Array(Array(offsets).sorted().prefix(maxDeletable))
-        var updated = projectNameDrafts
-        for offset in allowedOffsets.reversed() {
-            guard updated.indices.contains(offset) else { continue }
-            updated.remove(at: offset)
+        Task {
+            await migrateProjectReferences(using: renamePairs)
         }
-        projectNameDrafts = updated
-        saveProjectNames()
     }
 
     private func renamedProjectPairs(from previousNames: [String], to nextNames: [String]) -> [(old: String, new: String)] {
-        guard previousNames.count == nextNames.count else { return [] }
-        return zip(previousNames, nextNames).compactMap { prev, next in
-            let p = prev.trimmingCharacters(in: .whitespacesAndNewlines)
-            let n = next.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !p.isEmpty, !n.isEmpty, p != n else { return nil }
-            return (old: p, new: n)
+        zip(previousNames, nextNames).compactMap { previousName, nextName in
+            let trimmedPrevious = previousName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedNext = nextName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            guard !trimmedPrevious.isEmpty, !trimmedNext.isEmpty, trimmedPrevious != trimmedNext else {
+                return nil
+            }
+
+            return (old: trimmedPrevious, new: trimmedNext)
         }
     }
 
     @MainActor
     private func migrateProjectReferences(using renamePairs: [(old: String, new: String)]) async {
         guard !renamePairs.isEmpty else { return }
+
         isMigratingProjects = true
         defer { isMigratingProjects = false }
+
         await Task.yield()
-        let lookup = Dictionary(uniqueKeysWithValues: renamePairs.map { ($0.old, $0.new) })
+
+        let renameLookup = Dictionary(uniqueKeysWithValues: renamePairs.map { ($0.old, $0.new) })
+
         do {
             var didChange = false
+
             let expensesToUpdate = try modelContext.fetch(FetchDescriptor<ExpenseItem>())
-            for (i, item) in expensesToUpdate.enumerated() {
-                if let n = lookup[item.project], item.project != n { item.project = n; didChange = true }
-                if i > 0 && i.isMultiple(of: 40) { await Task.yield() }
+            for (index, expense) in expensesToUpdate.enumerated() {
+                let currentProject = expense.project
+                if let newProject = renameLookup[currentProject], currentProject != newProject {
+                    expense.project = newProject
+                    didChange = true
+                }
+
+                if index > 0 && index.isMultiple(of: 40) {
+                    await Task.yield()
+                }
             }
+
             let incomesToUpdate = try modelContext.fetch(FetchDescriptor<IncomeItem>())
-            for (i, item) in incomesToUpdate.enumerated() {
-                if let n = lookup[item.project], item.project != n { item.project = n; didChange = true }
-                if i > 0 && i.isMultiple(of: 40) { await Task.yield() }
+            for (index, income) in incomesToUpdate.enumerated() {
+                let currentProject = income.project
+                if let newProject = renameLookup[currentProject], currentProject != newProject {
+                    income.project = newProject
+                    didChange = true
+                }
+
+                if index > 0 && index.isMultiple(of: 40) {
+                    await Task.yield()
+                }
             }
-            let recurringToUpdate = try modelContext.fetch(FetchDescriptor<RecurringExpense>())
-            for (i, item) in recurringToUpdate.enumerated() {
-                if let n = lookup[item.project], item.project != n { item.project = n; didChange = true }
-                if i > 0 && i.isMultiple(of: 40) { await Task.yield() }
+
+            let recurringExpensesToUpdate = try modelContext.fetch(FetchDescriptor<RecurringExpense>())
+            for (index, recurringExpense) in recurringExpensesToUpdate.enumerated() {
+                let currentProject = recurringExpense.project
+                if let newProject = renameLookup[currentProject], currentProject != newProject {
+                    recurringExpense.project = newProject
+                    didChange = true
+                }
+
+                if index > 0 && index.isMultiple(of: 40) {
+                    await Task.yield()
+                }
             }
-            var slots = TaxSuiteWidgetStore.loadButtonSlots()
-            var slotsChanged = false
-            for i in slots.indices {
-                if let n = lookup[slots[i].project], slots[i].project != n { slots[i].project = n; slotsChanged = true }
+
+            var shortcutSlots = TaxSuiteWidgetStore.loadButtonSlots()
+            var didUpdateShortcutSlots = false
+            for index in shortcutSlots.indices {
+                let currentProject = shortcutSlots[index].project
+                if let newProject = renameLookup[currentProject], currentProject != newProject {
+                    shortcutSlots[index].project = newProject
+                    didUpdateShortcutSlots = true
+                }
             }
-            if slotsChanged { TaxSuiteWidgetStore.saveButtonSlots(slots) }
-            if didChange { try modelContext.save() }
+
+            if didUpdateShortcutSlots {
+                TaxSuiteWidgetStore.saveButtonSlots(shortcutSlots)
+            }
+
+            if didChange {
+                try modelContext.save()
+            }
         } catch {
             projectMigrationErrorMessage = error.localizedDescription
         }
@@ -3714,7 +2430,6 @@ struct RecurringExpensesSettingsView: View {
     @Query(sort: \RecurringExpense.dayOfMonth) private var recurringExpenses: [RecurringExpense]
     @State private var showingAddSheet = false
     @State private var editingRecurringExpense: RecurringExpense?
-    @State private var deleteError: String?
 
     var body: some View {
         TaxSuiteScreenSurface {
@@ -3743,7 +2458,7 @@ struct RecurringExpensesSettingsView: View {
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text(recurringExpense.title)
                                             .font(.headline)
-                                            .foregroundColor(.primary)
+                                            .foregroundColor(.black)
                                         HStack(spacing: 8) {
                                             Text(recurringExpense.project)
                                                 .font(.caption2)
@@ -3752,7 +2467,7 @@ struct RecurringExpensesSettingsView: View {
                                                 .padding(.vertical, 4)
                                                 .background(Color.gray.opacity(0.1))
                                                 .cornerRadius(6)
-                                            Text(recurringExpense.frequencyDisplayLabel)
+                                            Text("毎月\(recurringExpense.dayOfMonth)日")
                                                 .font(.caption2)
                                                 .foregroundColor(.blue)
                                                 .padding(.horizontal, 8)
@@ -3764,7 +2479,7 @@ struct RecurringExpensesSettingsView: View {
                                     Spacer()
                                     Text("¥\(Int(recurringExpense.amount).formatted())")
                                         .taxSuiteAmountStyle(size: 17, weight: .semibold, tracking: -0.2)
-                                        .foregroundColor(.primary)
+                                        .foregroundColor(.black)
                                 }
                                 .padding(.vertical, 4)
                             }
@@ -3792,18 +2507,13 @@ struct RecurringExpensesSettingsView: View {
         .sheet(item: $editingRecurringExpense) { recurringExpense in
             RecurringExpenseEditView(recurringExpense: recurringExpense)
         }
-        .alert("削除エラー", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
-            Button("OK") { deleteError = nil }
-        } message: {
-            Text(deleteError ?? "")
-        }
     }
 
     private func deleteRecurringExpenses(at offsets: IndexSet) {
         for index in offsets {
             modelContext.delete(recurringExpenses[index])
         }
-        do { try modelContext.save() } catch { deleteError = error.localizedDescription }
+        try? modelContext.save()
     }
 }
 
@@ -3819,7 +2529,7 @@ struct RecurringExpenseEditView: View {
     @State private var note: String = ""
     @State private var saveError: String?
     @State private var frequency: RecurringFrequency = .monthly
-    @State private var dayOfWeek: Int = 2  // 1=日, 2=月, …, 7=土
+    @State private var dayOfWeek: Int = 2
 
     private var projects: [String] {
         TaxSuiteWidgetStore.projectNameOptions(including: recurringExpense.map { [$0.project] } ?? [project])
@@ -3849,8 +2559,8 @@ struct RecurringExpenseEditView: View {
                     }
                     Section("繰り返し頻度") {
                         Picker("頻度", selection: $frequency) {
-                            ForEach(RecurringFrequency.allCases, id: \.self) { f in
-                                Text(f.label).tag(f)
+                            ForEach(RecurringFrequency.allCases, id: \.self) { frequency in
+                                Text(frequency.label).tag(frequency)
                             }
                         }
                         .pickerStyle(.menu)
@@ -3893,10 +2603,10 @@ struct RecurringExpenseEditView: View {
                                             note = sample
                                         }
                                         .font(.caption.weight(.semibold))
-                                        .foregroundColor(.primary)
+                                        .foregroundColor(.black)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 8)
-                                        .background(Color.primary.opacity(0.06))
+                                        .background(Color.black.opacity(0.06))
                                         .clipShape(Capsule())
                                     }
                                 }
@@ -3997,19 +2707,14 @@ struct GoogleSignInRow: View {
 
     private var signedInContent: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.green.opacity(0.14))
-                    .frame(width: 30, height: 30)
-                Image(systemName: "checkmark")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(.green)
-            }
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundColor(.green)
+                .font(.system(size: 22))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(authService.userDisplayName.isEmpty ? "Google アカウント" : authService.userDisplayName)
-                    .font(.body.weight(.medium))
-                    .foregroundColor(.primary)
+                    .font(.headline)
+                    .foregroundColor(.black)
                 Text(authService.userEmail)
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -4028,7 +2733,7 @@ struct GoogleSignInRow: View {
             .background(Color.red.opacity(0.08))
             .clipShape(Capsule())
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 6)
     }
 
     // MARK: Not signed-in state
@@ -4048,25 +2753,22 @@ struct GoogleSignInRow: View {
             }
         } label: {
             HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.blue.opacity(0.14))
-                        .frame(width: 30, height: 30)
+                Group {
                     if isSigningIn {
                         ProgressView()
                             .progressViewStyle(.circular)
                             .tint(.blue)
-                            .controlSize(.small)
                     } else {
-                        Image(systemName: "person.fill")
-                            .font(.system(size: 14, weight: .semibold))
+                        Image(systemName: "person.circle")
                             .foregroundColor(.blue)
+                            .font(.system(size: 22))
                     }
                 }
+                .frame(width: 22, height: 22)
 
-                Text(isSigningIn ? "認証中…" : "Google でログイン")
-                    .font(.body.weight(.medium))
-                    .foregroundColor(isSigningIn ? .secondary : .primary)
+                Text(isSigningIn ? "認証中..." : "Google でログイン")
+                    .font(.headline)
+                    .foregroundColor(isSigningIn ? .secondary : .black)
 
                 Spacer()
 
@@ -4076,7 +2778,7 @@ struct GoogleSignInRow: View {
                         .foregroundColor(.secondary)
                 }
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 6)
         }
         .buttonStyle(.plain)
         .disabled(isSigningIn)
@@ -4085,457 +2787,6 @@ struct GoogleSignInRow: View {
         } message: {
             Text(authError ?? "不明なエラーが発生しました。")
         }
-    }
-}
-
-// MARK: - GoogleDriveExportView
-
-enum DriveOrganizationStyle: String, CaseIterable, Identifiable {
-    case byDate     = "日付別"
-    case byCategory = "カテゴリ別"
-    case both       = "両方"
-
-    var id: String { rawValue }
-
-    var icon: String {
-        switch self {
-        case .byDate:     return "calendar"
-        case .byCategory: return "tag.fill"
-        case .both:       return "square.grid.2x2.fill"
-        }
-    }
-
-    var description: String {
-        switch self {
-        case .byDate:     return "日ごとに1ファイル出力"
-        case .byCategory: return "カテゴリごとに1ファイル出力"
-        case .both:       return "日付別・カテゴリ別の両方のフォルダを作成"
-        }
-    }
-}
-
-struct GoogleDriveExportView: View {
-    @Query(sort: \ExpenseItem.timestamp, order: .forward) private var allExpenses: [ExpenseItem]
-    @Query(sort: \IncomeItem.timestamp, order: .forward)  private var allIncomes: [IncomeItem]
-
-    let taxRate: Double
-
-    @State private var authService = GoogleAuthService.shared
-
-    // 対象期間
-    private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
-    @State private var startYear: Int  = Calendar.current.component(.year, from: Date())
-    @State private var startMonth: Int = Calendar.current.component(.month, from: Date())
-    @State private var endYear: Int    = Calendar.current.component(.year, from: Date())
-    @State private var endMonth: Int   = Calendar.current.component(.month, from: Date())
-
-    // オプション
-    @State private var organizationStyle: DriveOrganizationStyle = .both
-    @State private var exportFormat: ExportFormat = .standard
-
-    // 状態
-    @State private var isExporting    = false
-    @State private var progressMessage = ""
-    @State private var exportError: String?
-    @State private var exportSuccess  = false
-
-    private let calendar   = Calendar.current
-    private let monthNames = ["1月","2月","3月","4月","5月","6月","7月","8月","9月","10月","11月","12月"]
-
-    var body: some View {
-        TaxSuiteScreenSurface {
-            List {
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Google Drive エクスポート")
-                            .font(.title3.bold())
-                        Text("経費データをフォルダ構造で整理してGoogle Driveへ保存します。税理士への共有や自分管理にご活用ください。")
-                            .font(.caption)
-                            .foregroundColor(.gray)
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                // 期間選択
-                Section("対象期間") {
-                    HStack {
-                        Text("開始月")
-                            .font(.body.weight(.medium))
-                        Spacer()
-                        Picker("年", selection: $startYear) {
-                            ForEach((currentYear - 2)...currentYear, id: \.self) { y in
-                                Text("\(y)年").tag(y)
-                            }
-                        }
-                        .pickerStyle(.menu).tint(.primary)
-                        Picker("月", selection: $startMonth) {
-                            ForEach(1...12, id: \.self) { m in
-                                Text(monthNames[m - 1]).tag(m)
-                            }
-                        }
-                        .pickerStyle(.menu).tint(.primary)
-                    }
-
-                    HStack {
-                        Text("終了月")
-                            .font(.body.weight(.medium))
-                        Spacer()
-                        Picker("年", selection: $endYear) {
-                            ForEach((currentYear - 2)...currentYear, id: \.self) { y in
-                                Text("\(y)年").tag(y)
-                            }
-                        }
-                        .pickerStyle(.menu).tint(.primary)
-                        Picker("月", selection: $endMonth) {
-                            ForEach(1...12, id: \.self) { m in
-                                Text(monthNames[m - 1]).tag(m)
-                            }
-                        }
-                        .pickerStyle(.menu).tint(.primary)
-                    }
-
-                    if monthCount > 0 {
-                        HStack(spacing: 6) {
-                            Image(systemName: "calendar.badge.checkmark")
-                                .font(.caption).foregroundColor(.blue)
-                            Text("\(monthCount)ヶ月分をエクスポートします")
-                                .font(.caption).foregroundColor(.secondary)
-                        }
-                    } else {
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle")
-                                .font(.caption).foregroundColor(.orange)
-                            Text("開始月が終了月より後になっています")
-                                .font(.caption).foregroundColor(.orange)
-                        }
-                    }
-                }
-
-                // フォルダ構成
-                Section("フォルダ構成") {
-                    ForEach(DriveOrganizationStyle.allCases) { style in
-                        Button { organizationStyle = style } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: style.icon)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(organizationStyle == style ? .white : .accentColor)
-                                    .frame(width: 28, height: 28)
-                                    .background(organizationStyle == style ? Color.accentColor : Color.accentColor.opacity(0.1))
-                                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(style.rawValue)
-                                        .font(.body.weight(.medium))
-                                        .foregroundColor(.primary)
-                                    Text(style.description)
-                                        .font(.caption2).foregroundColor(.secondary)
-                                }
-                                Spacer()
-                                if organizationStyle == style {
-                                    Image(systemName: "checkmark")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundColor(.accentColor)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    folderStructurePreview
-                }
-
-                // CSV形式
-                Section("CSV形式") {
-                    Picker("書き出し形式", selection: $exportFormat) {
-                        ForEach(ExportFormat.allCases) { f in Text(f.rawValue).tag(f) }
-                    }
-                    .pickerStyle(.menu).tint(.primary)
-                    Text(exportFormat.subtitle)
-                        .font(.caption2).foregroundColor(.secondary)
-                }
-
-                // エクスポートボタン
-                Section {
-                    if isExporting {
-                        VStack(spacing: 14) {
-                            ProgressView().scaleEffect(1.2)
-                            Text(progressMessage)
-                                .font(.caption).foregroundColor(.secondary)
-                                .multilineTextAlignment(.center)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                    } else {
-                        Button { Task { await exportToDrive() } } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "arrow.up.doc.fill")
-                                    .font(.system(size: 15, weight: .semibold))
-                                Text("Google Drive にエクスポート")
-                                    .fontWeight(.semibold)
-                            }
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(monthCount > 0 ? Color.blue : Color.gray.opacity(0.5))
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(monthCount <= 0)
-                    }
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            }
-            .listStyle(.insetGrouped)
-        }
-        .navigationTitle("Drive 連携")
-        .navigationBarTitleDisplayMode(.inline)
-        .alert("エクスポートエラー", isPresented: Binding(
-            get: { exportError != nil },
-            set: { if !$0 { exportError = nil } }
-        )) {
-            Button("OK") { exportError = nil }
-        } message: {
-            Text(exportError ?? "")
-        }
-        .alert("エクスポート完了", isPresented: $exportSuccess) {
-            Button("OK") {}
-        } message: {
-            Text("TaxSuiteフォルダにエクスポートしました。\nGoogle Driveアプリでご確認ください。")
-        }
-    }
-
-    // MARK: - Folder structure preview
-
-    private var folderStructurePreview: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("フォルダ構成のプレビュー")
-                .font(.caption2.weight(.semibold))
-                .foregroundColor(.secondary)
-                .padding(.bottom, 2)
-
-            previewRow("📁 TaxSuite/", indent: 0)
-            previewRow("📁 2026年04月/", indent: 1)
-
-            switch organizationStyle {
-            case .byDate:
-                previewRow("📄 2026-04-01.csv  ← 1日分の経費",  indent: 2)
-                previewRow("📄 2026-04-15.csv",                   indent: 2)
-                previewRow("📄 月次サマリー.csv ← 収支・税額",   indent: 2)
-                previewRow("📄 売上.csv",                          indent: 2)
-            case .byCategory:
-                previewRow("📄 交通費.csv  ← 月の交通費まとめ", indent: 2)
-                previewRow("📄 会議費.csv",                        indent: 2)
-                previewRow("📄 月次サマリー.csv ← 収支・税額",   indent: 2)
-                previewRow("📄 売上.csv",                          indent: 2)
-            case .both:
-                previewRow("📁 日付別/",                           indent: 2)
-                previewRow("📄 2026-04-01.csv",                    indent: 3)
-                previewRow("📁 カテゴリ別/",                       indent: 2)
-                previewRow("📄 交通費.csv",                        indent: 3)
-                previewRow("📄 月次サマリー.csv ← 収支・税額",   indent: 2)
-                previewRow("📄 売上.csv",                          indent: 2)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    private func previewRow(_ text: String, indent: Int) -> some View {
-        Text(String(repeating: "  ", count: indent) + text)
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundColor(.secondary)
-    }
-
-    // MARK: - Computed
-
-    private var monthCount: Int {
-        let s = firstDay(year: startYear, month: startMonth)
-        let e = firstDay(year: endYear,   month: endMonth)
-        guard e >= s else { return 0 }
-        return (calendar.dateComponents([.month], from: s, to: e).month ?? 0) + 1
-    }
-
-    private func firstDay(year: Int, month: Int) -> Date {
-        var c = DateComponents(); c.year = year; c.month = month; c.day = 1
-        return calendar.date(from: c) ?? Date()
-    }
-
-    private func monthsInRange() -> [(year: Int, month: Int)] {
-        var result: [(Int, Int)] = []
-        var y = startYear; var m = startMonth
-        let endDate = firstDay(year: endYear, month: endMonth)
-        repeat {
-            result.append((y, m))
-            let cur = firstDay(year: y, month: m)
-            guard cur < endDate else { break }
-            m += 1; if m > 12 { m = 1; y += 1 }
-        } while true
-        return result
-    }
-
-    // MARK: - Export
-
-    @MainActor
-    private func exportToDrive() async {
-        isExporting = true
-        progressMessage = "準備中..."
-
-        do {
-            let token  = try await GoogleAuthService.shared.freshAccessToken()
-            let drive  = GoogleDriveService.shared
-            let months = monthsInRange()
-
-            progressMessage = "TaxSuiteフォルダを確認中..."
-            let rootID = try await drive.findOrCreateRootFolder(token: token)
-
-            for (index, (year, month)) in months.enumerated() {
-                let label = "\(year)年\(String(format: "%02d", month))月"
-                progressMessage = "\(label) をエクスポート中... (\(index + 1)/\(months.count))"
-
-                let monthFolderID = try await drive.findOrCreateFolder(
-                    name: "\(year)年\(String(format: "%02d", month))月",
-                    parentID: rootID, token: token
-                )
-                let monthDate = firstDay(year: year, month: month)
-
-                let expenses = allExpenses.filter {
-                    calendar.isDate($0.timestamp, equalTo: monthDate, toGranularity: .month)
-                }
-                let incomes = allIncomes.filter {
-                    calendar.isDate($0.timestamp, equalTo: monthDate, toGranularity: .month)
-                }
-
-                // 月次サマリー（常に出力）
-                try await drive.uploadCSV(
-                    csvString: makeSummaryCSV(expenses: expenses, incomes: incomes),
-                    fileName: "月次サマリー.csv",
-                    parentID: monthFolderID, token: token
-                )
-
-                // 売上 CSV
-                if !incomes.isEmpty {
-                    try await drive.uploadCSV(
-                        csvString: makeIncomeCSV(incomes: incomes),
-                        fileName: "売上.csv",
-                        parentID: monthFolderID, token: token
-                    )
-                }
-
-                // 日付別
-                if organizationStyle == .byDate || organizationStyle == .both {
-                    let targetID: String
-                    if organizationStyle == .both {
-                        targetID = try await drive.findOrCreateFolder(name: "日付別", parentID: monthFolderID, token: token)
-                    } else {
-                        targetID = monthFolderID
-                    }
-                    let byDay = Dictionary(grouping: expenses) { isoDate(from: $0.timestamp) }
-                    for (dateStr, dayExpenses) in byDay.sorted(by: { $0.key < $1.key }) {
-                        try await drive.uploadCSV(
-                            csvString: makeDailyCSV(expenses: dayExpenses),
-                            fileName: "\(dateStr).csv",
-                            parentID: targetID, token: token
-                        )
-                    }
-                }
-
-                // カテゴリ別
-                if organizationStyle == .byCategory || organizationStyle == .both {
-                    let targetID: String
-                    if organizationStyle == .both {
-                        targetID = try await drive.findOrCreateFolder(name: "カテゴリ別", parentID: monthFolderID, token: token)
-                    } else {
-                        targetID = monthFolderID
-                    }
-                    let byCategory = Dictionary(grouping: expenses) { $0.category }
-                    for (category, catExpenses) in byCategory.sorted(by: { $0.key < $1.key }) {
-                        let safeName = category.replacingOccurrences(of: "/", with: "・")
-                        try await drive.uploadCSV(
-                            csvString: makeCategoryCSV(expenses: catExpenses),
-                            fileName: "\(safeName).csv",
-                            parentID: targetID, token: token
-                        )
-                    }
-                }
-            }
-
-            isExporting  = false
-            exportSuccess = true
-
-        } catch {
-            isExporting  = false
-            exportError  = error.localizedDescription
-        }
-    }
-
-    // MARK: - CSV builders
-
-    private func makeSummaryCSV(expenses: [ExpenseItem], incomes: [IncomeItem]) -> String {
-        let revenue     = incomes.reduce(0)  { $0 + $1.amount }
-        let expTotal    = expenses.reduce(0) { $0 + $1.effectiveAmount }
-        let tax         = TaxCalculator.calculateTax(revenue: revenue, expenses: expTotal, taxRate: taxRate)
-        let takeHome    = TaxCalculator.calculateTakeHome(revenue: revenue, expenses: expTotal, taxRate: taxRate)
-
-        var lines = ["項目,金額"]
-        lines += [
-            "売上合計,\(Int(revenue))",
-            "経費合計,\(Int(expTotal))",
-            "推定税額,\(Int(tax))",
-            "推定手取り,\(Int(takeHome))",
-            "経費件数,\(expenses.count)",
-            "売上件数,\(incomes.count)",
-            ",",
-            "カテゴリ,経費合計"
-        ]
-        let byCategory = Dictionary(grouping: expenses) { $0.category }
-        for (cat, items) in byCategory.sorted(by: { $0.key < $1.key }) {
-            lines.append("\(q(cat)),\(Int(items.reduce(0) { $0 + $1.effectiveAmount }))")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private func makeDailyCSV(expenses: [ExpenseItem]) -> String {
-        let header = "日時,項目名,金額,カテゴリ,プロジェクト,事業割合,実質金額,コメント"
-        let rows = expenses.sorted { $0.timestamp < $1.timestamp }.map { e in
-            [isoDatetime(from: e.timestamp), q(e.title), "\(Int(e.amount))",
-             q(e.category), q(e.project), String(format: "%.2f", e.businessRatio),
-             "\(Int(e.effectiveAmount))", q(e.note)].joined(separator: ",")
-        }
-        return ([header] + rows).joined(separator: "\n")
-    }
-
-    private func makeCategoryCSV(expenses: [ExpenseItem]) -> String {
-        let header = "日時,項目名,金額,プロジェクト,事業割合,実質金額,コメント"
-        let rows = expenses.sorted { $0.timestamp < $1.timestamp }.map { e in
-            [isoDatetime(from: e.timestamp), q(e.title), "\(Int(e.amount))",
-             q(e.project), String(format: "%.2f", e.businessRatio),
-             "\(Int(e.effectiveAmount))", q(e.note)].joined(separator: ",")
-        }
-        return ([header] + rows).joined(separator: "\n")
-    }
-
-    private func makeIncomeCSV(incomes: [IncomeItem]) -> String {
-        let header = "日時,項目名,金額,プロジェクト"
-        let rows = incomes.sorted { $0.timestamp < $1.timestamp }.map { i in
-            [isoDate(from: i.timestamp), q(i.title), "\(Int(i.amount))", q(i.project)].joined(separator: ",")
-        }
-        return ([header] + rows).joined(separator: "\n")
-    }
-
-    // MARK: - Helpers
-
-    private func isoDate(from date: Date) -> String {
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: date)
-    }
-
-    private func isoDatetime(from date: Date) -> String {
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH:mm"
-        return f.string(from: date)
-    }
-
-    private func q(_ value: String) -> String {
-        "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
     }
 }
 
@@ -4550,12 +2801,6 @@ struct ReceiptImportView: View {
     @State private var pendingReceipts: [ParsedReceipt] = []
     /// キューの先頭を確認中かどうか
     @State private var showingReview = false
-    @State private var saveError: String?
-    @State private var exportURLs: [URL] = []
-    @State private var shareItems: [Any] = []
-    @State private var showingDocumentExporter = false
-    @State private var showingShareSheet = false
-    @State private var didPersistDrafts = false
 
     private let categoryOptions = ExpenseAutofillPredictor.defaultCategories
     private var projectOptions: [String] {
@@ -4588,8 +2833,8 @@ struct ReceiptImportView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(Color.primary)
-                            .foregroundColor(Color(UIColor.systemBackground))
+                            .background(Color.black)
+                            .foregroundColor(.white)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -4600,24 +2845,6 @@ struct ReceiptImportView: View {
                             Label("\(pendingReceipts.count)枚の確認待ち", systemImage: "clock.badge.exclamationmark")
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(.orange)
-                        }
-
-                        if !draftReceiptImageURLs.isEmpty {
-                            HStack(spacing: 12) {
-                                Button {
-                                    exportReceiptImages(draftReceiptImageURLs)
-                                } label: {
-                                    Label("\(draftReceiptImageURLs.count)枚をファイルへ保存", systemImage: "folder.badge.plus")
-                                }
-
-                                Button {
-                                    shareReceiptImages(draftReceiptImageURLs)
-                                } label: {
-                                    Label("共有", systemImage: "square.and.arrow.up")
-                                }
-                            }
-                            .font(.caption.weight(.semibold))
-                            .padding(.top, 4)
                         }
                     }
 
@@ -4645,7 +2872,7 @@ struct ReceiptImportView: View {
                                                 Text("計上: ¥\(Int(amt * draft.businessRatio))").font(.caption2).foregroundColor(.gray)
                                             }
                                         }
-                                        Slider(value: $draft.businessRatio, in: 0...1.0, step: 0.1).tint(.primary)
+                                        Slider(value: $draft.businessRatio, in: 0...1.0, step: 0.1).tint(.black)
                                     }
                                 } else {
                                     Button {
@@ -4658,30 +2885,13 @@ struct ReceiptImportView: View {
                                 }
                                 TextField("コメント（任意）", text: $draft.note, axis: .vertical)
                                     .lineLimit(2, reservesSpace: false)
-
-                                if let imageURL = ReceiptImageStore.url(forFileName: draft.imageFileName) {
-                                    HStack(spacing: 12) {
-                                        Button {
-                                            exportReceiptImages([imageURL])
-                                        } label: {
-                                            Label("画像をファイルへ保存", systemImage: "folder.badge.plus")
-                                        }
-
-                                        Button {
-                                            shareReceiptImages([imageURL])
-                                        } label: {
-                                            Label("共有", systemImage: "square.and.arrow.up")
-                                        }
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                }
                             } header: {
                                 HStack {
                                     Text("明細")
                                     Spacer()
                                     // 個別削除ボタン
                                     Button {
-                                        withAnimation { removeDraft(draft) }
+                                        withAnimation { drafts.removeAll { $0.id == draft.id } }
                                     } label: {
                                         Image(systemName: "minus.circle.fill")
                                             .foregroundColor(.red)
@@ -4699,7 +2909,7 @@ struct ReceiptImportView: View {
                             withAnimation { drafts.append(ReceiptBatchDraft()) }
                         } label: {
                             Label("明細を手動追加", systemImage: "plus.circle")
-                                .foregroundColor(.primary)
+                                .foregroundColor(.black)
                         }
                     }
                 }
@@ -4708,7 +2918,7 @@ struct ReceiptImportView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("キャンセル", action: cancelImport)
+                    Button("キャンセル") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("保存", action: saveDrafts)
@@ -4746,27 +2956,6 @@ struct ReceiptImportView: View {
                     )
                 }
             }
-            .alert("保存エラー", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
-                Button("OK") { saveError = nil }
-            } message: {
-                Text(saveError ?? "")
-            }
-            .sheet(isPresented: $showingDocumentExporter) {
-                DocumentExportPicker(urls: exportURLs)
-            }
-            .sheet(isPresented: $showingShareSheet) {
-                ShareSheet(activityItems: shareItems, subject: "領収書画像")
-            }
-            .onDisappear {
-                guard !didPersistDrafts,
-                      !showingScanner,
-                      !showingReview,
-                      !showingDocumentExporter,
-                      !showingShareSheet else {
-                    return
-                }
-                cleanupUnsavedReceiptImages()
-            }
         }
     }
 
@@ -4786,39 +2975,8 @@ struct ReceiptImportView: View {
         }
     }
 
-    private var draftReceiptImageURLs: [URL] {
-        drafts.compactMap { ReceiptImageStore.url(forFileName: $0.imageFileName) }
-    }
-
-    private func exportReceiptImages(_ urls: [URL]) {
-        exportURLs = urls
-        showingDocumentExporter = true
-    }
-
-    private func shareReceiptImages(_ urls: [URL]) {
-        shareItems = urls
-        showingShareSheet = true
-    }
-
-    private func removeDraft(_ draft: ReceiptBatchDraft) {
-        ReceiptImageStore.delete(fileName: draft.imageFileName)
-        drafts.removeAll { $0.id == draft.id }
-    }
-
-    private func cancelImport() {
-        cleanupUnsavedReceiptImages()
-        dismiss()
-    }
-
-    private func cleanupUnsavedReceiptImages() {
-        ReceiptImageStore.delete(fileNames: drafts.map(\.imageFileName) + pendingReceipts.map(\.imageFileName))
-    }
-
     private func saveDrafts() {
-        let draftsToSave = validDrafts
-        let savedDraftIDs = Set(draftsToSave.map(\.id))
-
-        for draft in draftsToSave {
+        for draft in validDrafts {
             modelContext.insert(
                 ExpenseItem(
                     timestamp: draft.date,
@@ -4827,286 +2985,50 @@ struct ReceiptImportView: View {
                     category: draft.category,
                     project: draft.project,
                     businessRatio: draft.businessRatio,
-                    note: draft.note,
-                    receiptThumbnailData: draft.thumbnailData,
-                    receiptImageFileName: draft.imageFileName ?? ""
+                    note: draft.note
                 )
             )
         }
-        do {
-            try modelContext.save()
-            let discardedFileNames = drafts
-                .filter { !savedDraftIDs.contains($0.id) }
-                .map(\.imageFileName) + pendingReceipts.map(\.imageFileName)
-            ReceiptImageStore.delete(fileNames: discardedFileNames)
-            didPersistDrafts = true
-            dismiss()
-        } catch {
-            saveError = error.localizedDescription
-        }
-    }
-}
-
-// MARK: - BulkExpenseEditView
-
-private struct BulkEditDraft: Identifiable {
-    let id: PersistentIdentifier
-    var title: String
-    var amountText: String
-    var category: String
-    var project: String
-    var note: String
-    var businessRatio: Double
-    var timestamp: Date
-
-    init(expense: ExpenseItem) {
-        id             = expense.persistentModelID
-        title          = expense.title
-        amountText     = String(Int(expense.amount))
-        category       = expense.category
-        project        = expense.project
-        note           = expense.note
-        businessRatio  = expense.businessRatio
-        timestamp      = expense.timestamp
-    }
-}
-
-struct BulkExpenseEditView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Environment(\.dismiss) private var dismiss
-
-    let expenses: [ExpenseItem]
-
-    @State private var drafts: [BulkEditDraft] = []
-    @State private var saveError: String?
-
-    private var categoryOptions: [String] { ExpenseAutofillPredictor.defaultCategories }
-    private var projectOptions: [String]  { TaxSuiteWidgetStore.projectNameOptions(including: []) }
-
-    var body: some View {
-        NavigationStack {
-            TaxSuiteScreenSurface {
-                Form {
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("まとめて編集")
-                                .font(.title3.bold())
-                            Text("\(expenses.count)件の経費をまとめて修正できます。")
-                                .font(.caption)
-                                .foregroundColor(.gray)
-                        }
-                        .padding(.vertical, 2)
-                    }
-
-                    ForEach($drafts) { $draft in
-                        Section {
-                            TextField("項目名", text: $draft.title)
-                            WalletChargeInputView(amountText: $draft.amountText)
-                            DatePicker("日付", selection: $draft.timestamp, in: ...Date(), displayedComponents: .date)
-                                .datePickerStyle(.compact)
-                                .environment(\.locale, Locale(identifier: "ja_JP"))
-                            Picker("カテゴリ", selection: $draft.category) {
-                                ForEach(categoryOptions, id: \.self) { Text($0).tag($0) }
-                            }
-                            Picker("プロジェクト", selection: $draft.project) {
-                                ForEach(projectOptions, id: \.self) { Text($0).tag($0) }
-                            }
-                            if draft.businessRatio < 1.0 {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text("事業用: \(Int(draft.businessRatio * 100))%")
-                                            .font(.caption).bold()
-                                        Spacer()
-                                        if let amt = Double(draft.amountText) {
-                                            Text("計上: ¥\(Int(amt * draft.businessRatio))")
-                                                .font(.caption2).foregroundColor(.gray)
-                                        }
-                                    }
-                                    Slider(value: $draft.businessRatio, in: 0...1.0, step: 0.1).tint(.primary)
-                                }
-                            } else {
-                                Button {
-                                    withAnimation { draft.businessRatio = 0.5 }
-                                } label: {
-                                    Label("按分を設定する", systemImage: "percent")
-                                        .font(.caption).foregroundColor(.secondary)
-                                }
-                            }
-                            TextField("コメント（任意）", text: $draft.note, axis: .vertical)
-                                .lineLimit(2, reservesSpace: false)
-                        } header: {
-                            Text(draft.title.isEmpty ? "経費" : draft.title)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("まとめて編集")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("キャンセル") { dismiss() }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("保存", action: saveEdits)
-                        .fontWeight(.bold)
-                        .disabled(drafts.isEmpty)
-                }
-            }
-            .alert("保存エラー", isPresented: Binding(
-                get: { saveError != nil },
-                set: { if !$0 { saveError = nil } }
-            )) {
-                Button("OK") { saveError = nil }
-            } message: {
-                Text(saveError ?? "")
-            }
-            .onAppear {
-                drafts = expenses.map { BulkEditDraft(expense: $0) }
-            }
-        }
-    }
-
-    private func saveEdits() {
-        for draft in drafts {
-            guard let expense = expenses.first(where: { $0.persistentModelID == draft.id }) else { continue }
-            expense.title         = draft.title
-            expense.amount        = Double(draft.amountText) ?? expense.amount
-            expense.category      = draft.category
-            expense.project       = draft.project
-            expense.note          = draft.note
-            expense.businessRatio = draft.businessRatio
-            expense.timestamp     = draft.timestamp
-        }
-        do {
-            try modelContext.save()
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            dismiss()
-        } catch {
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
-            saveError = error.localizedDescription
-        }
+        try? modelContext.save()
+        dismiss()
     }
 }
 
 struct ProUpgradeView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var store = TaxSuiteStore.shared
+    @AppStorage("isTaxSuiteProEnabled") private var isTaxSuiteProEnabled = false
 
     var body: some View {
         TaxSuiteScreenSurface {
-            VStack(spacing: 0) {
-                // アイコン + タイトル
-                VStack(spacing: 14) {
-                    ZStack {
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.yellow.opacity(0.9), Color.orange.opacity(0.85)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: 72, height: 72)
-                        Image(systemName: "crown.fill")
-                            .font(.system(size: 30, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    Text("TaxSuite Pro")
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                    if let product = store.proProduct {
-                        Text(product.displayPrice + "　買い切り")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.top, 40)
-                .padding(.bottom, 32)
+            VStack(spacing: 24) {
+                Text("TaxSuite Pro")
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .padding(.top, 12)
 
-                // 機能一覧
-                VStack(alignment: .leading, spacing: 14) {
-                    proFeatureRow(icon: "infinity",                 text: "経費・売上の登録数が無制限")
-                    proFeatureRow(icon: "doc.text.magnifyingglass", text: "レシートスキャン自動読み取り")
-                    proFeatureRow(icon: "icloud.fill",              text: "iCloud同期（今後対応予定）")
-                    proFeatureRow(icon: "sparkles",                 text: "AIによるカテゴリ自動提案")
-                }
-                .padding(.horizontal, 32)
+                Text("テスト用にそのまま有効化できます。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
 
                 Spacer()
 
-                // エラー表示
-                if let error = store.purchaseError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 8)
+                Button(isTaxSuiteProEnabled ? "すでに有効です" : "テスト用に Pro を有効化") {
+                    isTaxSuiteProEnabled = true
+                    dismiss()
                 }
+                .font(.headline)
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.horizontal, 24)
 
-                // CTA
-                VStack(spacing: 12) {
-                    if store.isPurchased {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.seal.fill")
-                                .foregroundStyle(.green)
-                            Text("購入済み - すべての機能が使えます")
-                                .font(.headline)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .background(Color.green.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .padding(.horizontal, 24)
-                    } else {
-                        Button {
-                            Task { await store.purchase() }
-                        } label: {
-                            Group {
-                                if store.isLoading {
-                                    ProgressView().tint(Color(UIColor.systemBackground))
-                                } else if let product = store.proProduct {
-                                    Text("購入する - \(product.displayPrice)")
-                                } else {
-                                    Text("読み込み中...")
-                                }
-                            }
-                            .font(.headline)
-                            .foregroundColor(Color(UIColor.systemBackground))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
-                        }
-                        .background(Color.primary)
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .padding(.horizontal, 24)
-                        .disabled(store.proProduct == nil || store.isLoading)
-
-                        Button("購入を復元") {
-                            Task { await store.restore() }
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .disabled(store.isLoading)
-                    }
-
-                    Button("閉じる") { dismiss() }
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .padding(.bottom, 32)
-                }
+                Button("閉じる") { dismiss() }
+                    .padding(.bottom, 28)
+                    .foregroundColor(.gray)
             }
-        }
-    }
-
-    private func proFeatureRow(icon: String, text: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 20)
-            Text(text)
-                .font(.subheadline)
-                .foregroundColor(.primary.opacity(0.85))
-            Spacer()
         }
     }
 }
@@ -5163,7 +3085,7 @@ struct WidgetButtonSettingsView: View {
                             }
                         } label: {
                             Label("ショートカットを追加", systemImage: "plus.circle.fill")
-                                .foregroundColor(.primary)
+                                .foregroundColor(.black)
                         }
                     }
                 }
@@ -5225,36 +3147,27 @@ struct WidgetButtonSettingsView: View {
     }
 
     private func previewButton(_ slot: WidgetButtonSlot) -> some View {
-        // プレビュー上のボタンはあくまで「見た目」確認用。タップしても経費は追加されないが、
-        // 押下感（ハプティック＋視覚フィードバック）は実機と同じになるよう Button 化する。
-        Button(action: {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        }) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(slot.title.isEmpty ? "未設定" : slot.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(slot.title.isEmpty ? .secondary : .primary)
-                    .lineLimit(1)
-                Text(slot.amount > 0 ? "¥\(Int(slot.amount).formatted())" : "---")
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
-                    .foregroundColor(slot.amount > 0 ? .primary : .secondary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.white.opacity(0.88))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.primary.opacity(0.05), lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        VStack(alignment: .leading, spacing: 3) {
+            Text(slot.title.isEmpty ? "未設定" : slot.title)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(slot.title.isEmpty ? .secondary : .primary)
+                .lineLimit(1)
+            Text(slot.amount > 0 ? "¥\(Int(slot.amount).formatted())" : "---")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundColor(slot.amount > 0 ? .primary : .secondary)
+                .lineLimit(1)
         }
-        .buttonStyle(PreviewButtonStyle())
-        .accessibilityHint("プレビュー表示。タップしても経費は追加されません")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white.opacity(0.88))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.black.opacity(0.05), lineWidth: 1)
+        )
     }
 
     // MARK: Slot row
@@ -5283,16 +3196,6 @@ struct WidgetButtonSettingsView: View {
             }
         }
         .padding(.vertical, 2)
-    }
-}
-
-// プレビュー用ボタンの押下スタイル。実機のウィジェットボタン同様の軽い縮小＋暗化フィードバックのみ行う。
-private struct PreviewButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
-            .opacity(configuration.isPressed ? 0.85 : 1.0)
-            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: configuration.isPressed)
     }
 }
 
