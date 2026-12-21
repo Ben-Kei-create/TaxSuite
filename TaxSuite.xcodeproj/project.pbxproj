@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D63CB07ED469FFEA454FA04B /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 08D8DEAD8D2B9DEA6A417D47 /* PrivacyInfo.xcprivacy */; };
 		009EBD8620CE7B3396F91006 /* WidgetQuickExpenseIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1D3D8F91E04A03A6D07B622 /* WidgetQuickExpenseIntent.swift */; };
 		289A41B2BBBB93C6CD5E4BAA /* TaxSuiteWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A553D8E1749CDE193DB2662D /* TaxSuiteWidget.appex */; };
 		40C83A7047BB3F58E5923814 /* TaxSuiteWidgetSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6AAF4717E08BC49A9267C77 /* TaxSuiteWidgetSupport.swift */; };
@@ -40,6 +41,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		08D8DEAD8D2B9DEA6A417D47 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		1908694D9FC574151FB7D8CC /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		35B664418527FB9786991321 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		489B40F5D25A1B500246E0D3 /* TaxSuiteWidget.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TaxSuiteWidget.swift; sourceTree = "<group>"; };
@@ -107,6 +109,7 @@
 				D15C820DB4E60A69A7F4AC8E /* TaxSuiteWidget.entitlements */,
 				D6AAF4717E08BC49A9267C77 /* TaxSuiteWidgetSupport.swift */,
 				D1D3D8F91E04A03A6D07B622 /* WidgetQuickExpenseIntent.swift */,
+				08D8DEAD8D2B9DEA6A417D47 /* PrivacyInfo.xcprivacy */,
 			);
 			path = TaxSuiteWidget;
 			sourceTree = "<group>";
@@ -226,6 +229,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D63CB07ED469FFEA454FA04B /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
