@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import Charts
+import StoreKit
 
 extension View {
     func taxSuiteAmountStyle(size: CGFloat, weight: Font.Weight = .semibold, tracking: CGFloat = 0) -> some View {
@@ -30,13 +31,18 @@ extension View {
 }
 
 struct TaxSuiteBannerHeader: View {
+    @State private var store = TaxSuiteStore.shared
+
     var body: some View {
-        AdBannerView()
-            .frame(height: 50)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 2)
+        // Pro（購入済み）のときは広告を出さない
+        if !store.isPro {
+            AdBannerView()
+                .frame(height: 50)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 2)
+        }
     }
 }
 
@@ -90,7 +96,7 @@ struct DashboardView: View {
     @Environment(\.modelContext) private var modelContext
     @Query private var allExpenses: [ExpenseItem]
     @Query private var allIncomes: [IncomeItem]
-    @AppStorage("isTaxSuiteProEnabled") private var isTaxSuiteProEnabled = false
+    @State private var store = TaxSuiteStore.shared
 
     @Query(filter: DashboardView.todayPredicate, sort: \ExpenseItem.timestamp, order: .reverse)
     private var todayExpenses: [ExpenseItem]
@@ -261,7 +267,7 @@ struct DashboardView: View {
 
     private func openReceiptImporter() {
         closeShortcutBar()
-        if isTaxSuiteProEnabled {
+        if store.isPro {
             showingReceiptImporter = true
         } else {
             showingProModal = true
@@ -2062,7 +2068,8 @@ struct SettingsView: View {
     @Query(sort: \ExpenseItem.timestamp, order: .reverse) private var expenses: [ExpenseItem]
     @Query(sort: \IncomeItem.timestamp, order: .reverse) private var incomes: [IncomeItem]
     @Binding var taxRate: Double
-    @AppStorage("isTaxSuiteProEnabled") private var isTaxSuiteProEnabled = false
+    @State private var store = TaxSuiteStore.shared
+    @State private var showingProUpgrade = false
     @State private var exportFile: ExportFile?
     @State private var exportErrorMessage: String?
     @State private var selectedExportFormat: ExportFormat = .standard
@@ -2079,23 +2086,69 @@ struct SettingsView: View {
                 List {
                     Section {
                         Button {
-                            isTaxSuiteProEnabled.toggle()
+                            showingProUpgrade = true
                         } label: {
                             HStack(spacing: 12) {
-                                Text("TaxSuite Pro")
-                                    .font(.headline)
-                                    .foregroundColor(.black)
+                                Image(systemName: "crown.fill")
+                                    .foregroundColor(.orange)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("TaxSuite Pro")
+                                        .font(.headline)
+                                        .foregroundColor(.black)
+                                    Text(store.isPurchased ? "領収書スキャン・広告非表示を利用中" : "領収書スキャン・広告非表示")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
                                 Spacer()
-                                Text(isTaxSuiteProEnabled ? "ON" : "OFF")
-                                    .font(.caption.bold())
-                                    .foregroundColor(isTaxSuiteProEnabled ? .green : .secondary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background((isTaxSuiteProEnabled ? Color.green : Color.gray).opacity(0.12))
-                                    .clipShape(Capsule())
+                                if store.isPurchased {
+                                    Text("購入済み")
+                                        .font(.caption.bold())
+                                        .foregroundColor(.green)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.green.opacity(0.12))
+                                        .clipShape(Capsule())
+                                } else {
+                                    Text(store.proProduct?.displayPrice ?? "詳しく見る")
+                                        .font(.caption.bold())
+                                        .foregroundColor(.black)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.black.opacity(0.06))
+                                        .clipShape(Capsule())
+                                }
                             }
                             .padding(.vertical, 4)
                         }
+
+                        if !store.isPurchased {
+                            Button {
+                                Task { await store.restore() }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "arrow.clockwise.circle")
+                                        .foregroundColor(.blue)
+                                    Text("購入を復元")
+                                        .foregroundColor(.black)
+                                    Spacer()
+                                    if store.isLoading {
+                                        ProgressView()
+                                    }
+                                }
+                            }
+                            .disabled(store.isLoading)
+                        }
+
+#if DEBUG
+                        // DEBUG ビルド専用（App Store に出すビルドには含まれない）
+                        Toggle("開発用：Pro を強制オン", isOn: Binding(
+                            get: { store.debugForcePro },
+                            set: { store.setDebugForcePro($0) }
+                        ))
+                        .font(.caption)
+#endif
+                    } footer: {
+                        Text("Pro は買い切りのApp内課金です。機種変更や再インストールのあとは「購入を復元」で戻せます。")
                     }
                     Section(header: Text("計算設定")) {
                         HStack {
@@ -2265,6 +2318,15 @@ struct SettingsView: View {
                 .listStyle(.insetGrouped)
             }
             .navigationTitle("設定")
+            .sheet(isPresented: $showingProUpgrade) { ProUpgradeView() }
+            .alert("TaxSuite Pro", isPresented: Binding(
+                get: { !showingProUpgrade && (store.restoreMessage != nil || store.purchaseError != nil) },
+                set: { if !$0 { store.clearMessages() } }
+            )) {
+                Button("OK", role: .cancel) { store.clearMessages() }
+            } message: {
+                Text(store.restoreMessage ?? store.purchaseError ?? "")
+            }
             .sheet(item: $exportFile) { exportFile in
                 ShareSheet(activityItems: [exportFile.url])
             }
@@ -2996,38 +3058,164 @@ struct ReceiptImportView: View {
 
 struct ProUpgradeView: View {
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("isTaxSuiteProEnabled") private var isTaxSuiteProEnabled = false
+    @Environment(\.openURL) private var openURL
+    @State private var store = TaxSuiteStore.shared
+
+    private static let privacyPolicyURL = URL(string: "https://www.givetex.org/apps/taxsuite/privacy/")!
+    private static let termsOfUseURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
 
     var body: some View {
         TaxSuiteScreenSurface {
-            VStack(spacing: 24) {
-                Text("TaxSuite Pro")
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
+            ScrollView {
+                VStack(spacing: 22) {
+                    VStack(spacing: 8) {
+                        Image(systemName: "crown.fill")
+                            .font(.system(size: 34))
+                            .foregroundColor(.orange)
+                        Text("TaxSuite Pro")
+                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                        Text("一度買えば、ずっと使えます（買い切り）")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
                     .padding(.top, 12)
 
-                Text("テスト用にそのまま有効化できます。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
+                    VStack(alignment: .leading, spacing: 14) {
+                        featureRow(icon: "doc.text.viewfinder", title: "領収書スキャン", detail: "カメラで撮った領収書から、日付や金額を読み取って登録")
+                        featureRow(icon: "rectangle.slash", title: "広告を非表示", detail: "画面上部の広告が出なくなります")
+                    }
+                    .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .padding(.horizontal, 24)
+
+                    if store.isPurchased {
+                        Label("購入済みです。Pro の機能をすべて使えます。", systemImage: "checkmark.seal.fill")
+                            .font(.headline)
+                            .foregroundColor(.green)
+                            .padding(.horizontal, 24)
+                    } else {
+                        purchaseSection
+                    }
+
+                    if let pending = store.pendingMessage {
+                        Text(pending)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                    }
+
+                    VStack(spacing: 8) {
+                        Text("お支払いはApple アカウントに請求されます。定期購読ではないため、自動で更新・請求されることはありません。")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+
+                        HStack(spacing: 18) {
+                            Button("利用規約（EULA）") { openURL(Self.termsOfUseURL) }
+                            Button("プライバシーポリシー") { openURL(Self.privacyPolicyURL) }
+                        }
+                        .font(.caption)
+                        .foregroundColor(.blue)
+                    }
                     .padding(.horizontal, 28)
 
-                Spacer()
-
-                Button(isTaxSuiteProEnabled ? "すでに有効です" : "テスト用に Pro を有効化") {
-                    isTaxSuiteProEnabled = true
-                    dismiss()
+                    Button("閉じる") { dismiss() }
+                        .foregroundColor(.gray)
+                        .padding(.bottom, 28)
                 }
-                .font(.headline)
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(Color.black)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .padding(.horizontal, 24)
+            }
+        }
+        .task {
+            if store.proProduct == nil {
+                await store.loadProducts()
+            }
+        }
+        .onChange(of: store.isPurchased) { _, purchased in
+            // 購入・承認・復元で Pro になったら閉じる
+            if purchased { dismiss() }
+        }
+        .onDisappear {
+            store.clearMessages()
+        }
+        .alert("TaxSuite Pro", isPresented: Binding(
+            get: { store.purchaseError != nil || (store.restoreMessage != nil && !store.isPurchased) },
+            set: { if !$0 { store.clearMessages() } }
+        )) {
+            Button("OK", role: .cancel) { store.clearMessages() }
+        } message: {
+            Text(store.purchaseError ?? store.restoreMessage ?? "")
+        }
+    }
 
-                Button("閉じる") { dismiss() }
-                    .padding(.bottom, 28)
-                    .foregroundColor(.gray)
+    @ViewBuilder
+    private var purchaseSection: some View {
+        VStack(spacing: 12) {
+            if let product = store.proProduct {
+                Button {
+                    Task { await store.purchase() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if store.isLoading {
+                            ProgressView()
+                                .tint(.white)
+                        }
+                        Text("\(product.displayPrice)で購入（買い切り）")
+                    }
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background(Color.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                .disabled(store.isLoading)
+            } else if store.isLoadingProducts {
+                ProgressView("価格を読み込み中…")
+                    .padding(.vertical, 16)
+            } else {
+                VStack(spacing: 8) {
+                    Text("商品情報を読み込めませんでした。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    Button("再読み込み") {
+                        Task { await store.loadProducts() }
+                    }
+                    .font(.headline)
+                }
+                .padding(.vertical, 8)
+            }
+
+            Button {
+                Task { await store.restore() }
+            } label: {
+                Text("購入を復元")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(Color.black.opacity(0.06))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .disabled(store.isLoading)
+        }
+        .padding(.horizontal, 24)
+    }
+
+    private func featureRow(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundColor(.black)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
         }
     }
