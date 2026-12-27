@@ -504,7 +504,11 @@ struct DashboardView: View {
                 Divider().frame(height: 30)
                 metricItem(title: "推定税額", value: estimatedTax, valueColor: .red.opacity(0.8))
             }
-            .padding(.bottom, 20)
+            .padding(.bottom, 12)
+
+            TaxDisclaimerNote()
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
         }
         .background(Color.white)
         .cornerRadius(24)
@@ -1550,6 +1554,7 @@ struct TaxKnowledgeGlossaryView: View {
                         Text("税務とお金まわりの基本を、短く確認できます。")
                             .font(.caption)
                             .foregroundColor(.gray)
+                        TaxDisclaimerNote()
                     }
                     .padding(.vertical, 2)
                 }
@@ -1611,6 +1616,22 @@ struct GlossaryTermDetailView: View {
                         .font(.body)
                         .foregroundColor(.black)
                         .lineSpacing(6)
+
+                    if let sources = term.sources, !sources.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("出典")
+                                .font(.caption.bold())
+                                .foregroundColor(.secondary)
+                            ForEach(sources, id: \.url) { source in
+                                if let url = URL(string: source.url) {
+                                    Link(source.title, destination: url)
+                                        .font(.caption)
+                                }
+                            }
+                        }
+                    }
+
+                    TaxDisclaimerNote()
 
                     Spacer(minLength: 0)
                 }
@@ -1858,6 +1879,8 @@ struct ReportDraftComposerView: View {
                     }
                     .padding(.vertical, 4)
 
+                    TaxDisclaimerNote()
+
                     HStack {
                         Text("件数")
                         Spacer()
@@ -2065,6 +2088,7 @@ struct ReportDraftComposerView: View {
 
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.openURL) private var openURL
     @Query(sort: \ExpenseItem.timestamp, order: .reverse) private var expenses: [ExpenseItem]
     @Query(sort: \IncomeItem.timestamp, order: .reverse) private var incomes: [IncomeItem]
     @Binding var taxRate: Double
@@ -2150,7 +2174,7 @@ struct SettingsView: View {
                     } footer: {
                         Text("Pro は買い切りのApp内課金です。機種変更や再インストールのあとは「購入を復元」で戻せます。")
                     }
-                    Section(header: Text("計算設定")) {
+                    Section {
                         HStack {
                             Text("推定税率")
                             Spacer()
@@ -2161,6 +2185,10 @@ struct SettingsView: View {
                             }
                             .tint(.black)
                         }
+                    } header: {
+                        Text("計算設定")
+                    } footer: {
+                        TaxDisclaimerNote()
                     }
                     Section(
                         header: Text("プロジェクト設定"),
@@ -2310,6 +2338,59 @@ struct SettingsView: View {
                                 Text("税の知識ミニ辞典")
                                     .font(.headline)
                                     .foregroundColor(.black)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    Section(
+                        header: Text("サポート"),
+                        footer: TaxDisclaimerNote()
+                    ) {
+                        Button {
+                            openURL(TaxSuiteLegal.supportURL)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "questionmark.circle.fill")
+                                    .foregroundColor(.blue)
+                                Text("サポート")
+                                    .font(.headline)
+                                    .foregroundColor(.black)
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        Button {
+                            openURL(TaxSuiteLegal.privacyPolicyURL)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "hand.raised.fill")
+                                    .foregroundColor(.indigo)
+                                Text("プライバシーポリシー")
+                                    .font(.headline)
+                                    .foregroundColor(.black)
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        Button {
+                            openURL(TaxSuiteLegal.termsOfUseURL)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "doc.plaintext")
+                                    .foregroundColor(.gray)
+                                Text("利用規約（EULA）")
+                                    .font(.headline)
+                                    .foregroundColor(.black)
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
                             }
                             .padding(.vertical, 4)
                         }
@@ -3061,8 +3142,8 @@ struct ProUpgradeView: View {
     @Environment(\.openURL) private var openURL
     @State private var store = TaxSuiteStore.shared
 
-    private static let privacyPolicyURL = URL(string: "https://www.givetex.org/apps/taxsuite/privacy/")!
-    private static let termsOfUseURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
+    private static let privacyPolicyURL = TaxSuiteLegal.privacyPolicyURL
+    private static let termsOfUseURL = TaxSuiteLegal.termsOfUseURL
 
     var body: some View {
         TaxSuiteScreenSurface {

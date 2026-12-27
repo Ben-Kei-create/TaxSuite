@@ -35,6 +35,9 @@ struct TaxSuiteApp: App {
         WindowGroup {
             TaxSuiteLaunchContainerView()
                 .onOpenURL { url in
+                    if url.scheme == "taxsuite" {
+                        return
+                    }
                     GoogleAuthService.shared.handle(url)
                 }
         }

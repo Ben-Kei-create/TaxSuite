@@ -752,6 +752,8 @@ enum ReportDraftBuilder {
         経費合計: ¥\(Int(expenseTotal).formatted())
         推定手取り: ¥\(Int(takeHome).formatted())
 
+        ※税額・手取りは入力内容と推定税率による参考値です。記帳補助を目的としており、税務アドバイスではありません。
+
         添付資料:
         ・\(attachmentName)
         \(noteSection)

@@ -199,6 +199,7 @@ struct OnboardingView: View {
                         }
                         Slider(value: $taxRate, in: 0.1...0.5, step: 0.05)
                             .tint(.primary)
+                        TaxDisclaimerNote()
                     }
                     .padding(16)
 

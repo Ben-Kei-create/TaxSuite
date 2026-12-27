@@ -14,6 +14,7 @@
 		47CD190857736EAE6AB3A8BF /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 35B664418527FB9786991321 /* Foundation.framework */; };
 		95754B1EBC877DB921CD2897 /* TaxSuiteWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 489B40F5D25A1B500246E0D3 /* TaxSuiteWidget.swift */; };
 		A50A3CEE2F8B2A0500618AFA /* GoogleMobileAds in Frameworks */ = {isa = PBXBuildFile; productRef = A50A3CED2F8B2A0500618AFA /* GoogleMobileAds */; };
+		B60A51E32F8B2A0500618AFB /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = B60A51E22F8B2A0500618AFB /* GoogleSignIn */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -87,6 +88,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A50A3CEE2F8B2A0500618AFA /* GoogleMobileAds in Frameworks */,
+				B60A51E32F8B2A0500618AFB /* GoogleSignIn in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -181,6 +183,7 @@
 			name = TaxSuite;
 			packageProductDependencies = (
 				A50A3CED2F8B2A0500618AFA /* GoogleMobileAds */,
+				B60A51E22F8B2A0500618AFB /* GoogleSignIn */,
 			);
 			productName = TaxSuite;
 			productReference = A50A3CD02F895EB500618AFA /* TaxSuite.app */;
@@ -212,6 +215,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				A50A3CEC2F8B2A0500618AFA /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */,
+				B60A51E12F8B2A0500618AFB /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A50A3CD12F895EB500618AFA /* Products */;
@@ -284,7 +288,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = TaxSuiteWidget/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -314,7 +318,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = TaxSuiteWidget/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -454,7 +458,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
@@ -512,7 +516,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
@@ -563,6 +567,14 @@
 				minimumVersion = 13.2.0;
 			};
 		};
+		B60A51E12F8B2A0500618AFB /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/google/GoogleSignIn-iOS";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 10.1.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -570,6 +582,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A50A3CEC2F8B2A0500618AFA /* XCRemoteSwiftPackageReference "swift-package-manager-google-mobile-ads" */;
 			productName = GoogleMobileAds;
+		};
+		B60A51E22F8B2A0500618AFB /* GoogleSignIn */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B60A51E12F8B2A0500618AFB /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */;
+			productName = GoogleSignIn;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

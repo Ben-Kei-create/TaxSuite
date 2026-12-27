@@ -60,6 +60,12 @@ final class GoogleAuthService {
 
     nonisolated static let clientID = "567203603342-shrclvaics7ndh7m8b5t26c436uacvi7.apps.googleusercontent.com"
 
+    /// Gmail 下書きと Google Drive 書き出しに必要な追加スコープ
+    nonisolated static let additionalScopes = [
+        "https://www.googleapis.com/auth/gmail.compose",
+        "https://www.googleapis.com/auth/drive.file"
+    ]
+
     // MARK: - Observable state
 
     /// ログイン済みかどうか
@@ -111,14 +117,14 @@ final class GoogleAuthService {
         guard let vc = keyWindowRootViewController() else {
             throw GoogleAuthError.noPresentingViewController
         }
-        let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: vc)
+        let result = try await GIDSignIn.sharedInstance.signIn(
+            withPresenting: vc,
+            hint: nil,
+            additionalScopes: GoogleAuthService.additionalScopes
+        )
         applyState(from: result.user)
 #else
-        // SDK 未導入時のフォールバック（Xcode プレビュー・テスト用）
-        try await Task.sleep(nanoseconds: 500_000_000) // 0.5 秒の擬似待機
-        isSignedIn = true
-        userEmail = "dev@example.com"
-        userDisplayName = "Dev User (SDK なし)"
+        throw GoogleAuthError.sdkUnavailable
 #endif
     }
 
@@ -153,6 +159,7 @@ final class GoogleAuthService {
         guard isSignedIn else { throw GoogleAuthError.notAuthenticated }
 
 #if canImport(GoogleSignIn)
+        try await ensureAPIScopes()
         guard let user = GIDSignIn.sharedInstance.currentUser else {
             throw GoogleAuthError.notAuthenticated
         }
@@ -174,6 +181,21 @@ final class GoogleAuthService {
     // MARK: - Private helpers
 
 #if canImport(GoogleSignIn)
+    /// 既存セッションに Gmail / Drive スコープが無い場合は追加同意を求める
+    private func ensureAPIScopes() async throws {
+        guard let user = GIDSignIn.sharedInstance.currentUser else {
+            throw GoogleAuthError.notAuthenticated
+        }
+        let granted = Set(user.grantedScopes ?? [])
+        let missing = GoogleAuthService.additionalScopes.filter { !granted.contains($0) }
+        guard !missing.isEmpty else { return }
+        guard let vc = keyWindowRootViewController() else {
+            throw GoogleAuthError.noPresentingViewController
+        }
+        let result = try await user.addScopes(missing, presenting: vc)
+        applyState(from: result.user)
+    }
+
     private func applyState(from user: GIDGoogleUser) {
         isSignedIn        = true
         userEmail         = user.profile?.email ?? ""
@@ -203,6 +225,7 @@ enum GoogleAuthError: LocalizedError {
     case notAuthenticated
     case tokenUnavailable
     case tokenRefreshFailed(underlying: Error)
+    case sdkUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -214,6 +237,8 @@ enum GoogleAuthError: LocalizedError {
             return "アクセストークンを取得できませんでした。"
         case .tokenRefreshFailed(let err):
             return "トークンの更新に失敗しました: \(err.localizedDescription)"
+        case .sdkUnavailable:
+            return "Googleログインを利用できません。アプリを最新の状態にして、もう一度お試しください。"
         }
     }
 }
