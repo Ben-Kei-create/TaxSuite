@@ -4,7 +4,6 @@
 <dict>
 	<key>UIBackgroundModes</key>
 	<array>
-		<string>remote-notification</string>
 		<string>location</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
@@ -20,9 +19,19 @@
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.googleusercontent.apps.567203603342-shrclvaics7ndh7m8b5t26c436uacvi7</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>com.googleusercontent.apps.567203603342-shrclvaics7ndh7m8b5t26c436uacvi7</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.fumiakiMogi777.TaxSuite</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>taxsuite</string>
 			</array>
 		</dict>
 	</array>
